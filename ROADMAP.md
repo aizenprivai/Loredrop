@@ -6,13 +6,13 @@ Each phase ends with a report and requires director approval before the next beg
 |---|---|---|
 | 0 | Game design & interview | ✅ Complete (GDD approved) |
 | 1 | Technical research & architecture | ✅ Complete (architecture approved) |
-| 2 | Core engine foundation | ✅ Complete (approved; real-hardware test pending) |
+| 2 | Core engine foundation | ✅ Complete (approved; Linux & Windows tested) |
 | 3 | Voxel engine & chunk system | ✅ Complete (approved) |
 | 4 | Procedural world generation | ✅ Complete (approved) |
 | 5 | Core gameplay | ✅ Complete (approved) |
 | 6 | Survival systems | ✅ Complete (approved) |
 | 7 | Entities & AI | ✅ Complete (approved) |
-| 8 | World simulation & atmosphere (incl. seasons) | 🟡 In progress |
+| 8 | World simulation & atmosphere (incl. seasons) | 🟡 In progress (Parts 1–5 done; Parts 6–7 remaining) |
 | 9 | Persistence & advanced systems (incl. mod runtime investigation) | ⏳ |
 | 10 | Optimisation & performance (incl. LOD) | ⏳ |
 | 11 | Polish & release candidate | ⏳ |

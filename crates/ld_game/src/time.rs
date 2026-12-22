@@ -44,6 +44,10 @@ pub struct SkyState {
     /// Brightness multiplier for sunlit (sky-lit) surfaces: 1 at day,
     /// ≈0.2 at night — moonlight, so the world is dark but not black.
     pub daylight: f32,
+    /// Cloud cover 0..1 (set by `weather::Weather::apply_to_sky`; hides sun/moon).
+    pub overcast: f32,
+    /// Lightning flash intensity 0..1 (set by `weather::Weather::apply_to_sky`).
+    pub lightning: f32,
 }
 
 impl WorldTime {
@@ -129,6 +133,8 @@ impl WorldTime {
             stars,
             moon_phase: self.moon_phase(),
             daylight,
+            overcast: 0.0,
+            lightning: 0.0,
         }
     }
 }

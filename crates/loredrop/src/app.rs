@@ -386,6 +386,8 @@ struct App {
     layers: std::collections::HashMap<String, u32>,
     /// Reused every frame for entity triangles.
     entity_vertices: Vec<ld_render::EntityVertex>,
+    /// Reused every frame for translucent weather/particle triangles.
+    particle_vertices: Vec<ld_render::ParticleVertex>,
     world_ready_logged: bool,
     /// How much of the sky colour the fog uses (1 outdoors, → 0 deep in a
     /// cave), eased over time so walking into a cave doesn't pop.
@@ -406,6 +408,7 @@ impl App {
             crack_layers,
             layers,
             entity_vertices: Vec::new(),
+            particle_vertices: Vec::new(),
             screen: crate::screens::Screen::None,
             egui_has_keyboard: false,
             pending_close: false,
@@ -417,6 +420,9 @@ impl App {
                 g.pending_summons = options.summon.clone();
                 if let Some(t) = options.time {
                     g.time = ld_game::time::WorldTime::at(t);
+                }
+                if let Some(w) = options.weather {
+                    g.weather.set(w);
                 }
                 g.set_start_mode(match settings.gameplay.game_mode {
                     ld_config::GameModeSetting::Survival => GameMode::Survival,
@@ -679,12 +685,17 @@ impl App {
 
         let eye = self.game.eye_position(alpha);
         // Under water: short blue fog instead of the sky (like Minecraft).
-        let underwater = self.game.world.map.block(ld_core::coords::BlockPos::new(
-            eye.x.floor() as i32,
-            eye.y.floor() as i32,
-            eye.z.floor() as i32,
-        )) == self.game.world.registry.id("water");
-        let sky = self.game.time.sky();
+        let underwater = self
+            .game
+            .world
+            .map
+            .block(ld_core::coords::BlockPos::new(
+                eye.x.floor() as i32,
+                eye.y.floor() as i32,
+                eye.z.floor() as i32,
+            ))
+            .is_some_and(|b| self.game.world.registry.get(b).fluid == ld_world::FluidKind::Water);
+        let sky = self.game.weather.apply_to_sky(self.game.time.sky());
         // Underground, distant walls fade into darkness instead of the sky
         // colour (like Minecraft): follow the sky light at the camera.
         let eye_sky = self.game.world.light_at(ld_core::coords::BlockPos::new(
@@ -720,6 +731,8 @@ impl App {
                 sun_dir: sky.sun_dir,
                 stars: sky.stars,
                 moon_phase: sky.moon_phase,
+                overcast: sky.overcast,
+                lightning: sky.lightning,
             }),
             daylight: sky.daylight,
             brightness: self.settings.graphics.brightness as f32 / 100.0,
@@ -754,6 +767,7 @@ impl App {
             &light_of,
             &mut self.entity_vertices,
         );
+        self.game.sim.build_vertices(eye, alpha, &block_look, &light_of, &mut self.entity_vertices);
         if let Some((pos, progress)) = self.game.breaking {
             let stage = ((progress * 10.0) as usize).min(9);
             let min = glam::DVec3::new(pos.x as f64, pos.y as f64, pos.z as f64);
@@ -763,6 +777,20 @@ impl App {
             crate::entities::set_light(&mut self.entity_vertices[start..], light_of(eye));
         }
         r.renderer.set_entities(&self.entity_vertices);
+        self.particle_vertices.clear();
+        if !underwater {
+            crate::weather::build_weather_particles(
+                &self.game.world,
+                &self.game.weather,
+                &self.game.lightning,
+                eye,
+                sky.daylight,
+                time,
+                self.settings.graphics.weather_particles,
+                &mut self.particle_vertices,
+            );
+        }
+        r.renderer.set_particles(&self.particle_vertices);
         r.renderer.set_outline(self.game.target.map(|h| {
             let min = glam::DVec3::new(h.pos.x as f64, h.pos.y as f64, h.pos.z as f64);
             (min, min + glam::DVec3::ONE)

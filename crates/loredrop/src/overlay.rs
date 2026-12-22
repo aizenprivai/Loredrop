@@ -118,6 +118,19 @@ pub fn draw(ctx: &egui::Context, show_debug: bool, d: &OverlayData) {
                 if t.is_night() { "  night" } else { "" }
             )
         },
+        {
+            let w = &d.game.weather;
+            let local = match crate::weather::precipitation_at(&d.game.world, bx, by, bz) {
+                ld_game::weather::Precipitation::None => "dry biome",
+                ld_game::weather::Precipitation::Rain => "rain",
+                ld_game::weather::Precipitation::Snow => "snow",
+            };
+            if w.rain_level > 0.01 {
+                format!("Weather: {} ({:.0}%, {local})", w.kind().display_name(), w.rain_level * 100.0)
+            } else {
+                format!("Weather: {}", w.kind().display_name())
+            }
+        },
         String::new(),
         format!(
             "Chunks: {}/{} ready (render distance {})   loaded {}",

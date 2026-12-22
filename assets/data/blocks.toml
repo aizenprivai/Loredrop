@@ -70,6 +70,7 @@ hardness = 0.5
 tool = "shovel"
 display = "Sand"
 layer = "opaque"
+gravity = true
 textures = { all = "sand" }
 
 [[block]]
@@ -78,6 +79,7 @@ hardness = 0.6
 tool = "shovel"
 display = "Gravel"
 layer = "opaque"
+gravity = true
 textures = { all = "gravel" }
 
 [[block]]
@@ -214,6 +216,8 @@ light_filter = 1
 solid = false
 replaceable = true
 cull_same = true
+fluid = "water"
+fluid_level = 0
 textures = { all = "water_still" }
 tint = { all = "water" }
 
@@ -224,6 +228,9 @@ layer = "opaque"
 light = 15
 solid = false
 replaceable = true
+cull_same = true
+fluid = "lava"
+fluid_level = 0
 textures = { all = "lava_still" }
 
 # Ores: stone and deepslate variants. Names match Minecraft resource packs.
@@ -619,3 +626,191 @@ layer = "cutout"
 shape = "cross"
 light = 14
 textures = { all = "torch" }
+
+# Obsidian: formed when water meets a lava source block (diamond pickaxe to mine).
+[[block]]
+name = "obsidian"
+display = "Obsidian"
+hardness = 50.0
+tool = "pickaxe"
+harvest_level = 3
+layer = "opaque"
+textures = { all = "obsidian" }
+
+# Flowing water states (levels 1–7 horizontal spread, 8 = falling). Hidden from items.
+[[block]]
+name = "water_flow_1"
+display = "Flowing Water"
+layer = "translucent"
+light_filter = 1
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "water"
+fluid_level = 1
+textures = { all = "water_still" }
+tint = { all = "water" }
+
+[[block]]
+name = "water_flow_2"
+display = "Flowing Water"
+layer = "translucent"
+light_filter = 1
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "water"
+fluid_level = 2
+textures = { all = "water_still" }
+tint = { all = "water" }
+
+[[block]]
+name = "water_flow_3"
+display = "Flowing Water"
+layer = "translucent"
+light_filter = 1
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "water"
+fluid_level = 3
+textures = { all = "water_still" }
+tint = { all = "water" }
+
+[[block]]
+name = "water_flow_4"
+display = "Flowing Water"
+layer = "translucent"
+light_filter = 1
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "water"
+fluid_level = 4
+textures = { all = "water_still" }
+tint = { all = "water" }
+
+[[block]]
+name = "water_flow_5"
+display = "Flowing Water"
+layer = "translucent"
+light_filter = 1
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "water"
+fluid_level = 5
+textures = { all = "water_still" }
+tint = { all = "water" }
+
+[[block]]
+name = "water_flow_6"
+display = "Flowing Water"
+layer = "translucent"
+light_filter = 1
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "water"
+fluid_level = 6
+textures = { all = "water_still" }
+tint = { all = "water" }
+
+[[block]]
+name = "water_flow_7"
+display = "Flowing Water"
+layer = "translucent"
+light_filter = 1
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "water"
+fluid_level = 7
+textures = { all = "water_still" }
+tint = { all = "water" }
+
+[[block]]
+name = "water_fall"
+display = "Falling Water"
+layer = "translucent"
+light_filter = 1
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "water"
+fluid_level = 8
+textures = { all = "water_still" }
+tint = { all = "water" }
+
+# Flowing lava states (levels 1–3 horizontal spread in the Overworld, 8 = falling).
+[[block]]
+name = "lava_flow_1"
+display = "Flowing Lava"
+layer = "opaque"
+light = 15
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "lava"
+fluid_level = 1
+textures = { all = "lava_still" }
+
+[[block]]
+name = "lava_flow_2"
+display = "Flowing Lava"
+layer = "opaque"
+light = 15
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "lava"
+fluid_level = 2
+textures = { all = "lava_still" }
+
+[[block]]
+name = "lava_flow_3"
+display = "Flowing Lava"
+layer = "opaque"
+light = 15
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "lava"
+fluid_level = 3
+textures = { all = "lava_still" }
+
+[[block]]
+name = "lava_fall"
+display = "Falling Lava"
+layer = "opaque"
+light = 15
+solid = false
+replaceable = true
+cull_same = true
+drops = "none"
+item = false
+fluid = "lava"
+fluid_level = 8
+textures = { all = "lava_still" }

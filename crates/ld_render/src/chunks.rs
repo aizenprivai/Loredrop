@@ -46,11 +46,25 @@ pub struct EntityVertex {
     pub color: u32,
 }
 
+/// A vertex of a translucent particle or weather quad (rain, snow, lightning).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct ParticleVertex {
+    /// Camera-relative position.
+    pub pos: [f32; 3],
+    /// sRGB colour + linear alpha (0..1).
+    pub color: [f32; 4],
+}
+
 pub(crate) struct ChunkRenderer {
     entity_pipeline: wgpu::RenderPipeline,
     entity_buffer: wgpu::Buffer,
     entity_capacity: u64,
     entity_count: u32,
+    particle_pipeline: wgpu::RenderPipeline,
+    particle_buffer: wgpu::Buffer,
+    particle_capacity: u64,
+    particle_count: u32,
     opaque_pipeline: wgpu::RenderPipeline,
     cutout_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
@@ -197,6 +211,58 @@ impl ChunkRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let particle_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/particles.wgsl"));
+        let particle_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("particle layout"),
+            bind_group_layouts: &[Some(camera_layout)],
+            immediate_size: 0,
+        });
+        let particle_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("particle pipeline"),
+            layout: Some(&particle_layout),
+            vertex: wgpu::VertexState {
+                module: &particle_shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[Some(wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<ParticleVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4],
+                })],
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &particle_shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let particle_capacity = 4096;
+        let particle_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("particle vertices"),
+            size: particle_capacity * std::mem::size_of::<ParticleVertex>() as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let opaque_pipeline = pipeline("chunk opaque", "fs_opaque", false);
         let cutout_pipeline = pipeline("chunk cutout", "fs_cutout", false);
         let translucent_pipeline = pipeline("chunk translucent", "fs_translucent", true);
@@ -215,6 +281,10 @@ impl ChunkRenderer {
             entity_buffer,
             entity_capacity,
             entity_count: 0,
+            particle_pipeline,
+            particle_buffer,
+            particle_capacity,
+            particle_count: 0,
             opaque_pipeline,
             cutout_pipeline,
             translucent_pipeline,
@@ -345,6 +415,23 @@ impl ChunkRenderer {
             queue.write_buffer(&self.entity_buffer, 0, bytemuck::cast_slice(vertices));
         }
         self.entity_count = vertices.len() as u32;
+    }
+
+    /// Replaces this frame's translucent particle triangles (rain, snow, lightning).
+    pub fn set_particles(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, vertices: &[ParticleVertex]) {
+        if vertices.len() as u64 > self.particle_capacity {
+            self.particle_capacity = (vertices.len() as u64).next_power_of_two();
+            self.particle_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("particle vertices"),
+                size: self.particle_capacity * std::mem::size_of::<ParticleVertex>() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        if !vertices.is_empty() {
+            queue.write_buffer(&self.particle_buffer, 0, bytemuck::cast_slice(vertices));
+        }
+        self.particle_count = vertices.len() as u32;
     }
 
     pub fn upload(&mut self, device: &wgpu::Device, pos: SectionPos, mesh: &SectionMesh) {
@@ -481,6 +568,13 @@ impl ChunkRenderer {
                 quads += count as u64;
                 calls += 1;
             }
+        }
+        if self.particle_count > 0 {
+            pass.set_pipeline(&self.particle_pipeline);
+            pass.set_bind_group(0, camera_group, &[]);
+            pass.set_vertex_buffer(0, self.particle_buffer.slice(..));
+            pass.draw(0..self.particle_count, 0..1);
+            calls += 1;
         }
         self.stats.quads_drawn = quads;
         self.stats.draw_calls = calls;

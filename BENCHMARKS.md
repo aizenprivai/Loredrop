@@ -118,8 +118,14 @@ box per affected column (≈1–2 ms each, on worker threads).
 
 Linux, prebuilt release binary, default settings (render distance 8, VSync on):
 **steady 60 FPS (VSync-capped)**. Mouse sensitivity confirmed correct.
-Still to collect: GPU model, uncapped FPS (`vsync = false`), and higher render
-distances.
+
+## Windows real-hardware test (director's PC, 2026-12-22)
+
+Windows, native MSVC release build (`rustc 1.100.0`), Vulkan backend on
+`Intel(R) UHD Graphics` (driver 101.7092), 3 background worker threads, default
+settings (render distance 8, VSync on): **289 columns generated + lit + meshed
+in 5.89 s** while rendering live. Still to collect: uncapped FPS
+(`vsync = false`) and higher render distances.
 
 ### Phase 4 part 2 — structures
 Generation with ruins: **1.49 ms per column** (+0.2 ms for structure lookups).

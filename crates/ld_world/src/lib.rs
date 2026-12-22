@@ -26,7 +26,7 @@ pub mod map;
 pub mod section;
 
 pub use biome::{BiomeDef, BiomeId, BiomeRegistry};
-pub use block::{BlockDef, BlockId, BlockRegistry, Face, RenderLayer, Shape, Tint};
+pub use block::{BlockDef, BlockId, BlockRegistry, Face, FluidKind, RenderLayer, Shape, Tint};
 pub use column::ChunkColumn;
 pub use light::{LightRegion, LightTable, SectionLight};
 pub use map::ChunkMap;

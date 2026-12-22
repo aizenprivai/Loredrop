@@ -12,7 +12,8 @@ struct Camera {
     fog: vec4<f32>,
     tints: array<vec4<f32>, 2>,
     inv_view_proj: mat4x4<f32>,
-    // Linear colours. glow.w = glow strength.
+    // Linear colours. sky_zenith.w = overcast (0..1), sky_horizon.w = lightning flash (0..1),
+    // glow.w = glow strength.
     sky_zenith: vec4<f32>,
     sky_horizon: vec4<f32>,
     glow: vec4<f32>,
@@ -93,19 +94,22 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
     }
 
+    // Overcast cloud cover dims the sun and moon (0 = clear, 1 = fully overcast).
+    let clear_sky = 1.0 - clamp(cam.sky_zenith.w, 0.0, 1.0);
+
     // The sun: a bright square with a soft halo.
     let s = billboard(dir, sun_dir);
-    if (s.z > 0.0) {
+    if (s.z > 0.0 && clear_sky > 0.01) {
         let d = max(abs(s.x), abs(s.y));
         let core = 1.0 - step(0.075, d);
         let halo = (1.0 - smoothstep(0.075, 0.35, d)) * 0.35;
-        c = c + vec3<f32>(1.0, 0.92, 0.7) * halo + vec3<f32>(1.0, 0.97, 0.85) * core * 3.0;
+        c = c + (vec3<f32>(1.0, 0.92, 0.7) * halo + vec3<f32>(1.0, 0.97, 0.85) * core * 3.0) * clear_sky;
     }
 
     // The moon: a pale square opposite the sun, lit according to its phase.
     let mdir = -sun_dir;
     let mb = billboard(dir, mdir);
-    if (mb.z > 0.0) {
+    if (mb.z > 0.0 && clear_sky > 0.01) {
         let half_size = 0.055;
         if (max(abs(mb.x), abs(mb.y)) < half_size) {
             let x = mb.x / half_size; // −1..1 across the face
@@ -124,11 +128,17 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
                 moon *= 0.8;
             }
             if (lit) {
-                c = moon;
+                c = mix(c, moon, clear_sky);
             } else {
-                c = c * 0.6; // the dark part hides stars
+                c = mix(c, c * 0.6, clear_sky); // the dark part hides stars
             }
         }
+    }
+
+    // Brief lightning sheet illumination across the upper clouds.
+    let flash = clamp(cam.sky_horizon.w, 0.0, 1.0);
+    if (flash > 0.001 && up > -0.05) {
+        c += vec3<f32>(0.35, 0.40, 0.55) * flash * smoothstep(-0.05, 0.55, up);
     }
 
     if (cam.fog.w > 0.5) {

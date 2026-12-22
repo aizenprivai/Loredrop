@@ -54,6 +54,8 @@ pub struct GraphicsSettings {
     pub mipmap_levels: u32,
     /// 0 = moody (dark caves and nights) … 100 = bright.
     pub brightness: u32,
+    /// Draw falling rain and snow particles around the player.
+    pub weather_particles: bool,
 }
 
 /// Settings in the **Performance** tab.
@@ -72,6 +74,8 @@ pub struct GameplaySettings {
     pub daylight_cycle: bool,
     /// Real-time minutes for one full day (Minecraft: 20).
     pub day_length_minutes: u32,
+    /// Whether weather changes naturally (clear, rain, thunderstorms).
+    pub weather_cycle: bool,
 }
 
 /// Settings in the **Controls** tab.
@@ -103,6 +107,7 @@ impl Default for Settings {
                 fog: true,
                 render_distance: 8,
                 mipmap_levels: 4,
+                weather_particles: true,
             },
             performance: PerformanceSettings { worker_threads: 0, chunk_uploads_per_frame: 16 },
             gameplay: GameplaySettings {
@@ -110,6 +115,7 @@ impl Default for Settings {
                 game_mode: GameModeSetting::Survival,
                 daylight_cycle: true,
                 day_length_minutes: 20,
+                weather_cycle: true,
             },
             controls: ControlSettings {
                 mouse_sensitivity: 100,

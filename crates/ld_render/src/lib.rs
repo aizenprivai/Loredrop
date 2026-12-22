@@ -20,7 +20,7 @@ mod mesh;
 mod screenshot;
 
 pub use camera::Camera;
-pub use chunks::{ChunkStats, EntityVertex};
+pub use chunks::{ChunkStats, EntityVertex, ParticleVertex};
 pub use gpu::{GpuInfo, RenderError};
 pub use mesh::{MeshId, Vertex};
 pub use screenshot::Screenshot;
@@ -81,6 +81,10 @@ pub struct SkyParams {
     pub stars: f32,
     /// Moon phase 0..7 (0 = full).
     pub moon_phase: u32,
+    /// Cloud cover 0..1 (dims sun and moon behind overcast clouds).
+    pub overcast: f32,
+    /// Lightning flash intensity 0..1.
+    pub lightning: f32,
 }
 
 /// UI to draw on top of the world (already tessellated by egui).
@@ -397,6 +401,11 @@ impl Renderer {
         self.chunks.set_entities(&self.gpu.device, &self.gpu.queue, vertices);
     }
 
+    /// Sets this frame's translucent particle triangles (rain, snow, lightning).
+    pub fn set_particles(&mut self, vertices: &[ParticleVertex]) {
+        self.chunks.set_particles(&self.gpu.device, &self.gpu.queue, vertices);
+    }
+
     /// Sets (or clears) the box outlined this frame — the targeted block.
     pub fn set_outline(&mut self, bounds: Option<(DVec3, DVec3)>) {
         self.outline = bounds;
@@ -472,8 +481,14 @@ impl Renderer {
             fog: [fog_start, fog_end, fog_on, if self.gpu.manual_gamma { 1.0 } else { 0.0 }],
             tints: [lin(frame.grass_tint), lin(frame.foliage_tint)],
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
-            sky_zenith: frame.sky.map_or([0.0; 4], |s| lin(s.zenith)),
-            sky_horizon: frame.sky.map_or([0.0; 4], |s| lin(s.horizon)),
+            sky_zenith: frame.sky.map_or([0.0; 4], |s| {
+                let z = lin(s.zenith);
+                [z[0], z[1], z[2], s.overcast]
+            }),
+            sky_horizon: frame.sky.map_or([0.0; 4], |s| {
+                let h = lin(s.horizon);
+                [h[0], h[1], h[2], s.lightning]
+            }),
             glow: frame.sky.map_or([0.0; 4], |s| {
                 let g = lin(s.glow);
                 [g[0], g[1], g[2], s.glow_strength]
@@ -719,6 +734,7 @@ mod shader_tests {
             ("chunk.wgsl", include_str!("shaders/chunk.wgsl")),
             ("outline.wgsl", include_str!("shaders/outline.wgsl")),
             ("entity.wgsl", include_str!("shaders/entity.wgsl")),
+            ("particles.wgsl", include_str!("shaders/particles.wgsl")),
             ("sky.wgsl", include_str!("shaders/sky.wgsl")),
         ] {
             let module = naga::front::wgsl::parse_str(src)

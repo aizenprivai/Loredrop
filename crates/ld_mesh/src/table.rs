@@ -1,6 +1,6 @@
 //! Per-block data the mesher needs, flattened for speed.
 
-use ld_world::{BiomeId, BiomeRegistry, BlockId, BlockRegistry, RenderLayer, Shape, Tint};
+use ld_world::{BiomeId, BiomeRegistry, BlockId, BlockRegistry, FluidKind, RenderLayer, Shape, Tint};
 
 /// What the mesher needs to know about one block type.
 #[derive(Debug, Clone, Copy)]
@@ -8,8 +8,10 @@ pub struct BlockMeshInfo {
     pub layer: RenderLayer,
     /// Hides neighbouring faces completely.
     pub opaque: bool,
-    /// Hide faces between two blocks of this same type (glass).
+    /// Hide faces between two blocks of this same type (glass) or same fluid.
     pub cull_same: bool,
+    /// Fluid family (so source and flowing water/lava cull internal faces).
+    pub fluid: FluidKind,
     /// Texture-array layer per face (indexed by `ld_world::Face`).
     pub textures: [u16; 6],
     /// Tint per face: 0 none, 1 grass, 2 foliage, 3 water.
@@ -34,6 +36,7 @@ const BARRIER_INFO: BlockMeshInfo = BlockMeshInfo {
     layer: RenderLayer::Invisible,
     opaque: true,
     cull_same: false,
+    fluid: FluidKind::None,
     textures: [0; 6],
     tints: [0; 6],
     shape: Shape::Cube,
@@ -52,6 +55,7 @@ impl MeshTable {
                 layer: d.layer,
                 opaque: d.is_opaque(),
                 cull_same: d.cull_same,
+                fluid: d.fluid,
                 textures: std::array::from_fn(|f| texture_layer(&d.textures[f])),
                 tints: std::array::from_fn(|f| match d.tints[f] {
                     Tint::None => 0,

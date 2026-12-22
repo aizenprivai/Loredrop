@@ -35,17 +35,17 @@ impl Game {
 
     /// True for blocks the crosshair can select (not air, not liquids).
     fn targetable(&self, id: BlockId) -> bool {
-        id != BlockId::AIR && Some(id) != self.ids.water && Some(id) != self.ids.lava
+        id != BlockId::AIR && self.world.registry.get(id).fluid == ld_world::FluidKind::None
     }
 
     /// Recomputes which block the crosshair points at.
     pub fn update_target(&mut self) {
         let eye = self.player.pos + DVec3::new(0.0, self.eye, 0.0);
         let map = &self.world.map;
+        let reg = &self.world.registry;
         self.target = raycast(eye, self.look_dir(), self.reach(), |p| {
-            map.block(p).is_some_and(|id| {
-                id != BlockId::AIR && Some(id) != self.ids.water && Some(id) != self.ids.lava
-            })
+            map.block(p)
+                .is_some_and(|id| id != BlockId::AIR && reg.get(id).fluid == ld_world::FluidKind::None)
         });
     }
 
@@ -293,14 +293,14 @@ impl Game {
                 self.entities.drop_from_block(pos.x, pos.y, pos.z, s);
             }
         }
-        self.world.set_block(pos, BlockId::AIR);
+        self.set_world_block(pos, BlockId::AIR);
         // Breaking something a Hollow built angers the Hollows nearby.
         self.mobs.block_broken(pos);
         let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
         if let Some(id) = self.world.map.block(above)
             && self.world.registry.get(id).shape == Shape::Cross
         {
-            self.world.set_block(above, BlockId::AIR);
+            self.set_world_block(above, BlockId::AIR);
             if drop_items {
                 self.spawn_drops(above, id, None);
             }
@@ -424,7 +424,7 @@ impl Game {
                 return false;
             }
         }
-        self.world.set_block(pos, block);
+        self.set_world_block(pos, block);
         if self.mode == GameMode::Survival {
             self.inventory.consume_held();
         }

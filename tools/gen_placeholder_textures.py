@@ -575,6 +575,9 @@ def torch():
 
 
 TEXTURES["torch"] = torch
+TEXTURES["obsidian"] = lambda: noise_tex(
+    96, (28, 20, 42), 10, specks=[(54, 34, 82), (16, 12, 24), (72, 46, 108)], speck_chance=0.22
+)
 
 for _s in range(10):
     TEXTURES[f"destroy_stage_{_s}"] = (lambda st=_s: lambda: destroy_stage(st))()

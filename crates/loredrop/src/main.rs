@@ -35,6 +35,8 @@ mod mobs;
 mod overlay;
 mod screens;
 mod settings_file;
+mod sim;
+mod weather;
 mod world;
 
 use std::path::PathBuf;
@@ -55,6 +57,7 @@ pub struct Options {
     pub map: Option<(u32, PathBuf)>,
     pub summon: Vec<String>,
     pub time: Option<u64>,
+    pub weather: Option<ld_game::weather::WeatherKind>,
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -72,6 +75,7 @@ fn parse_args() -> Result<Options, String> {
         map: None,
         summon: Vec::new(),
         time: None,
+        weather: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -105,6 +109,7 @@ fn parse_args() -> Result<Options, String> {
             }
             "--fly" => o.fly = true,
             "--time" => o.time = Some(parse_time(&value("--time")?)?),
+            "--weather" => o.weather = Some(parse_weather(&value("--weather")?)?),
             "--summon" => o.summon = value("--summon")?.split(',').map(|s| s.trim().to_string()).collect(),
             "--map" => {
                 let size = args.next().and_then(|a| a.parse().ok()).ok_or("--map needs <blocks> <file>")?;
@@ -133,6 +138,17 @@ fn parse_time(text: &str) -> Result<u64, String> {
             .parse()
             .map_err(|_| format!("--time: '{t}' is not a number or day/noon/sunset/night/midnight"))?,
     })
+}
+
+/// Weather for `--weather`: clear, rain or thunder.
+fn parse_weather(text: &str) -> Result<ld_game::weather::WeatherKind, String> {
+    use ld_game::weather::WeatherKind;
+    match text.to_ascii_lowercase().as_str() {
+        "clear" | "sun" | "sunny" => Ok(WeatherKind::Clear),
+        "rain" | "snow" => Ok(WeatherKind::Rain),
+        "thunder" | "storm" | "thunderstorm" => Ok(WeatherKind::Thunder),
+        _ => Err(format!("--weather: '{text}' is not clear, rain or thunder")),
+    }
 }
 
 /// Numbers are used as-is; any other text is hashed into a number, so

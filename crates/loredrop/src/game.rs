@@ -25,8 +25,6 @@ pub enum GameMode {
 
 /// Block IDs the game logic needs often.
 pub struct GameIds {
-    pub water: Option<ld_world::BlockId>,
-    pub lava: Option<ld_world::BlockId>,
     pub crafting_table: Option<ld_world::BlockId>,
     pub furnace: Option<ld_world::BlockId>,
     pub lit_furnace: Option<ld_world::BlockId>,
@@ -42,6 +40,12 @@ pub struct Game {
     pub time: ld_game::time::WorldTime,
     /// Fractional day ticks not yet added (for day lengths other than 20 min).
     time_accum: f64,
+    /// Current weather (clear, rain, snow, thunderstorms).
+    pub weather: ld_game::weather::Weather,
+    /// Active lightning bolts currently flashing in the world.
+    pub lightning: Vec<crate::weather::LightningBolt>,
+    /// Fluid flow (water/lava) and falling blocks (sand/gravel).
+    pub sim: crate::sim::BlockSim,
     spawn: DVec3,
     /// Set once the spawn column has loaded and the player was placed safely.
     placed: bool,
@@ -109,8 +113,6 @@ impl Game {
         autopilot: bool,
     ) -> Self {
         let ids = GameIds {
-            water: world.registry.id("water"),
-            lava: world.registry.id("lava"),
             crafting_table: world.registry.id("crafting_table"),
             furnace: world.registry.id("furnace"),
             lit_furnace: world.registry.id("lit_furnace"),
@@ -144,9 +146,14 @@ impl Game {
         let spawn = DVec3::new(sx as f64 + 0.5, sy as f64, sz as f64 + 0.5);
         let player = PlayerBody::new(spawn);
         let eye = player.eye_height();
+        let weather = ld_game::weather::Weather::new(world.seed);
+        let sim = crate::sim::BlockSim::new(&world.registry);
         Self {
             time: ld_game::time::WorldTime::default(),
             time_accum: 0.0,
+            weather,
+            lightning: Vec::new(),
+            sim,
             prev_pos: player.pos,
             prev_eye: eye,
             eye,
@@ -198,6 +205,7 @@ impl Game {
     /// Advances the world by one tick.
     pub fn tick(&mut self, input: &mut InputState, settings: &Settings) {
         self.advance_time(settings);
+        self.tick_weather(settings);
         self.prev_pos = self.player.pos;
         self.prev_eye = self.eye;
         self.tick += 1;
@@ -279,6 +287,7 @@ impl Game {
         }
         let player_box = self.player.aabb();
         self.entities.tick(&self.world, &player_box, &mut self.inventory, &self.items);
+        self.sim.tick(&mut self.world, self.tick, &mut self.entities, &self.items);
         self.tick_furnaces();
         self.tick_mobs();
 
@@ -293,6 +302,12 @@ impl Game {
         }
     }
 
+    /// Sets a block in the world and schedules fluid/gravity neighbour updates.
+    pub fn set_world_block(&mut self, pos: ld_core::coords::BlockPos, block: ld_world::BlockId) {
+        self.world.set_block(pos, block);
+        self.sim.notify_block_changed(pos, &self.world, self.tick);
+    }
+
     /// Which liquid the player's body is in (lava wins over water).
     fn fluid_at_body(&self) -> ld_physics::player::Fluid {
         use ld_physics::player::Fluid;
@@ -304,11 +319,12 @@ impl Game {
                 (p.y + dy).floor() as i32,
                 p.z.floor() as i32,
             ));
-            if b.is_some() && b == self.ids.lava {
-                return Fluid::Lava;
-            }
-            if b.is_some() && b == self.ids.water {
-                fluid = Fluid::Water;
+            if let Some(id) = b {
+                match self.world.registry.get(id).fluid {
+                    ld_world::FluidKind::Lava => return Fluid::Lava,
+                    ld_world::FluidKind::Water => fluid = Fluid::Water,
+                    ld_world::FluidKind::None => {}
+                }
             }
         }
         fluid
@@ -411,7 +427,19 @@ impl Game {
         if self.player.pos.y < -128.0 {
             self.hurt(4.0, DamageSource::Void);
         }
-        let eyes_in_water = self.block_at_eyes().is_some() && self.block_at_eyes() == self.ids.water;
+        // Rain puts out fire when exposed to the open sky.
+        if self.stats.fire_ticks > 0
+            && crate::weather::is_exposed_to_rain(
+                &self.world,
+                &self.weather,
+                self.player.pos + DVec3::new(0.0, 0.5, 0.0),
+            )
+        {
+            self.stats.fire_ticks = 0;
+        }
+        let eyes_in_water = self
+            .block_at_eyes()
+            .is_some_and(|b| self.world.registry.get(b).fluid == ld_world::FluidKind::Water);
         self.stats.tick(self.difficulty, eyes_in_water, fluid == Fluid::Water);
     }
 
@@ -433,6 +461,56 @@ impl Game {
             }
         }
         false
+    }
+
+    /// Advances weather transitions and triggers lightning strikes during storms.
+    fn tick_weather(&mut self, settings: &Settings) {
+        for b in &mut self.lightning {
+            b.ttl = b.ttl.saturating_sub(1);
+        }
+        self.lightning.retain(|b| b.ttl > 0);
+        if self.weather.tick(settings.gameplay.weather_cycle) && self.placed {
+            self.spawn_lightning_near_player();
+        }
+    }
+
+    /// Picks an open rainy column near the player, spawns a visible bolt, and
+    /// deals Minecraft's 5 lightning damage + fire to entities within 3.5 blocks.
+    fn spawn_lightning_near_player(&mut self) {
+        let angle = self.next_random_pub() as f64 * std::f64::consts::TAU;
+        let dist = 14.0 + self.next_random_pub() as f64 * 30.0;
+        let x = (self.player.pos.x + angle.cos() * dist).floor() as i32;
+        let z = (self.player.pos.z + angle.sin() * dist).floor() as i32;
+        let y_top = crate::weather::surface_y(&self.world, x, z);
+        if y_top < ld_core::world_size::MIN_Y {
+            return;
+        }
+        if crate::weather::precipitation_at(&self.world, x, y_top + 1, z)
+            != ld_game::weather::Precipitation::Rain
+        {
+            return;
+        }
+        let strike = DVec3::new(x as f64 + 0.5, (y_top + 1) as f64, z as f64 + 0.5);
+        let seed = (self.next_random_pub() * u32::MAX as f32) as u32;
+        self.lightning.push(crate::weather::LightningBolt {
+            x: strike.x,
+            y_ground: strike.y,
+            z: strike.z,
+            ttl: 8,
+            seed,
+        });
+        if self.player.pos.distance(strike) <= 3.5 {
+            self.hurt(5.0, ld_game::stats::DamageSource::Fire);
+            if self.mode == GameMode::Survival {
+                self.stats.fire_ticks = self.stats.fire_ticks.max(160);
+            }
+        }
+        for i in 0..self.mobs.list.len() {
+            if self.mobs.list[i].pos.distance(strike) <= 3.5 {
+                self.mobs.hurt(i, 5.0, strike, 0.3);
+                self.mobs.list[i].burning = self.mobs.list[i].burning.max(160);
+            }
+        }
     }
 
     /// Moves the clock forward one game tick's worth of day: exactly one day
@@ -484,7 +562,7 @@ impl Game {
         for chunk in std::mem::take(&mut self.world.newly_loaded) {
             self.mobs.spawn_animals_in(&self.world, chunk);
         }
-        let darkening = self.time.sky_darkening();
+        let darkening = (self.time.sky_darkening() + self.weather.sky_darkening()).min(11);
         self.mobs.spawn_hostiles(&self.world, self.player.pos, self.difficulty, darkening);
         let target = crate::mobs::Target {
             feet: self.player.pos,
@@ -492,12 +570,12 @@ impl Game {
             aabb: self.player.aabb(),
             attackable: self.mode == GameMode::Survival && !self.stats.is_dead(),
         };
-        let (events, deaths) = self.mobs.tick(&self.world, target, self.difficulty, darkening);
+        let (events, deaths) = self.mobs.tick(&self.world, target, self.difficulty, darkening, &self.weather);
         for e in events {
             let (damage, from) = match e {
                 crate::mobs::MobEvent::HurtPlayer { damage, from } => (damage, from),
                 crate::mobs::MobEvent::SetBlock { pos, block } => {
-                    self.world.set_block(pos, block);
+                    self.set_world_block(pos, block);
                     continue;
                 }
             };
@@ -1240,5 +1318,105 @@ mod tests {
         assert!(((g.yaw - yaw0).rem_euclid(360.0) - 90.0).abs() < 1e-3);
         g.look(0.0, 100_000.0, &s);
         assert_eq!(g.pitch, 90.0);
+    }
+
+    #[test]
+    fn rain_prevents_daylight_burning_and_extinguishes_player_fire() {
+        let mut g = game_with_mobs();
+        g.set_start_mode(GameMode::Survival);
+        g.time = ld_game::time::WorldTime::at(6_000);
+        g.weather.set(ld_game::weather::WeatherKind::Rain);
+        let mut input = InputState::new();
+        run(&mut g, &mut input, 1);
+        g.stats.fire_ticks = 100;
+        let zombie = g.mobs.defs.id("zombie").unwrap();
+        g.mobs.spawn(zombie, glam::DVec3::new(10.5, 0.0, 10.5));
+        g.mobs.list[0].brain = crate::mobs::Brain::Idle(10_000);
+        run(&mut g, &mut input, 40);
+        assert_eq!(g.stats.fire_ticks, 0, "rain puts out player fire");
+        assert_eq!(g.mobs.list[0].burning, 0, "zombies don't burn in the rain");
+        assert_eq!(g.mobs.list[0].health, 20.0);
+    }
+
+    #[test]
+    fn sand_and_gravel_fall_and_break_on_torches() {
+        let mut g = game();
+        let mut input = InputState::new();
+        run(&mut g, &mut input, 1);
+        let sand = g.world.registry.id("sand").unwrap();
+        let gravel = g.world.registry.id("gravel").unwrap();
+        let torch = g.world.registry.id("torch").unwrap();
+        // Stack sand + gravel in the air above flat ground at y = -1 (surface air at y = 0).
+        g.set_world_block(BlockPos::new(5, 4, 5), sand);
+        g.set_world_block(BlockPos::new(5, 5, 5), gravel);
+        run(&mut g, &mut input, 60);
+        assert_eq!(g.world.map.block(BlockPos::new(5, 0, 5)), Some(sand), "sand landed on floor");
+        assert_eq!(g.world.map.block(BlockPos::new(5, 1, 5)), Some(gravel), "gravel stacked on sand");
+        assert_eq!(g.world.map.block(BlockPos::new(5, 4, 5)), Some(BlockId::AIR));
+
+        // Dropping sand onto a torch breaks it into a dropped sand item.
+        g.set_world_block(BlockPos::new(-5, 0, -5), torch);
+        g.set_world_block(BlockPos::new(-5, 4, -5), sand);
+        let before = g.entities.list.len();
+        run(&mut g, &mut input, 60);
+        assert_eq!(g.world.map.block(BlockPos::new(-5, 0, -5)), Some(torch), "torch stays intact");
+        assert!(g.entities.list.len() > before, "sand broke into a dropped item on the torch");
+    }
+
+    #[test]
+    fn water_flows_seven_blocks_forms_infinite_source_and_dries_up() {
+        let mut g = game();
+        let mut input = InputState::new();
+        run(&mut g, &mut input, 1);
+        let water = g.world.registry.id("water").unwrap();
+        let stone = g.world.registry.id("stone").unwrap();
+
+        // Build a 1-wide trench along +X (y = 0, walls at z = -1 and z = 1, floor at y = -1).
+        for x in 10..=20 {
+            g.set_world_block(BlockPos::new(x, 0, 9), stone);
+            g.set_world_block(BlockPos::new(x, 0, 11), stone);
+        }
+        g.set_world_block(BlockPos::new(10, 0, 10), stone);
+        g.set_world_block(BlockPos::new(11, 0, 10), water);
+        run(&mut g, &mut input, 80);
+        assert_eq!(g.world.map.block(BlockPos::new(18, 0, 10)), g.world.registry.id("water_flow_7"));
+        assert_eq!(g.world.map.block(BlockPos::new(19, 0, 10)), Some(BlockId::AIR), "stops after 7 blocks");
+
+        // Remove the source: flowing water dries up cleanly.
+        g.set_world_block(BlockPos::new(11, 0, 10), BlockId::AIR);
+        run(&mut g, &mut input, 100);
+        for x in 11..=18 {
+            assert_eq!(g.world.map.block(BlockPos::new(x, 0, 10)), Some(BlockId::AIR), "dried at x={x}");
+        }
+
+        // Infinite water source: two sources with 1-block gap form a source in the middle.
+        g.set_world_block(BlockPos::new(12, 0, 10), water);
+        g.set_world_block(BlockPos::new(14, 0, 10), water);
+        run(&mut g, &mut input, 30);
+        assert_eq!(g.world.map.block(BlockPos::new(13, 0, 10)), Some(water), "infinite water formed");
+    }
+
+    #[test]
+    fn water_and_lava_make_obsidian_and_cobblestone() {
+        let mut g = game();
+        let mut input = InputState::new();
+        run(&mut g, &mut input, 1);
+        let water = g.world.registry.id("water").unwrap();
+        let lava = g.world.registry.id("lava").unwrap();
+        let obsidian = g.world.registry.id("obsidian").unwrap();
+        let cobble = g.world.registry.id("cobblestone").unwrap();
+        let lava1 = g.world.registry.id("lava_flow_1").unwrap();
+
+        // Water next to lava source -> obsidian.
+        g.set_world_block(BlockPos::new(-10, 0, -10), lava);
+        g.set_world_block(BlockPos::new(-9, 0, -10), water);
+        run(&mut g, &mut input, 40);
+        assert_eq!(g.world.map.block(BlockPos::new(-10, 0, -10)), Some(obsidian));
+
+        // Water next to flowing lava -> cobblestone.
+        g.set_world_block(BlockPos::new(-14, 0, -10), lava1);
+        g.set_world_block(BlockPos::new(-13, 0, -10), water);
+        run(&mut g, &mut input, 40);
+        assert_eq!(g.world.map.block(BlockPos::new(-14, 0, -10)), Some(cobble));
     }
 }

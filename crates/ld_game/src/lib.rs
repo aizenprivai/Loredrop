@@ -13,6 +13,7 @@
 //! * [`mobs`] — creature definitions (stats, drops, spawns, box models).
 //! * [`stats`] — health, hunger, air, damage and regeneration.
 //! * [`time`] — the day/night cycle, sun position, sky colours, daylight.
+//! * [`weather`] — rain, snow, thunderstorms and lightning.
 
 pub mod combat;
 pub mod crafting;
@@ -23,6 +24,7 @@ pub mod mining;
 pub mod mobs;
 pub mod stats;
 pub mod time;
+pub mod weather;
 
 pub use crafting::RecipeBook;
 pub use inventory::{Click, Inventory, ItemStack};

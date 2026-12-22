@@ -265,6 +265,17 @@ pub fn schema() -> Vec<SettingDef> {
             apply: Apply::OnRestart,
             access: int_field!(graphics.mipmap_levels as u32),
         },
+        SettingDef {
+            section: "graphics",
+            name: "weather_particles",
+            label: "Rain & snow effects",
+            description: "Draws falling raindrops and snowflakes around you during rain or storms. \
+                The sky still darkens if turned off.",
+            performance: "Very small (one draw call).",
+            kind: Kind::Bool,
+            apply: Apply::Immediately,
+            access: bool_field!(graphics.weather_particles),
+        },
         // ---------------- Performance ----------------
         SettingDef {
             section: "performance",
@@ -335,6 +346,17 @@ pub fn schema() -> Vec<SettingDef> {
             kind: Kind::Int { min: 1, max: 240 },
             apply: Apply::Immediately,
             access: int_field!(gameplay.day_length_minutes as u32),
+        },
+        SettingDef {
+            section: "gameplay",
+            name: "weather_cycle",
+            label: "Weather cycle",
+            description: "Whether the weather changes naturally between clear skies, rain, snow \
+                and thunderstorms. Turn off to keep the current weather.",
+            performance: "none",
+            kind: Kind::Bool,
+            apply: Apply::Immediately,
+            access: bool_field!(gameplay.weather_cycle),
         },
         // ---------------- Controls ----------------
         SettingDef {

@@ -4,7 +4,7 @@ use crate::neighborhood::Neighborhood;
 use crate::table::MeshTable;
 use crate::{PackedVertex, WHITE};
 use ld_world::light::{LightView, pack};
-use ld_world::{BlockId, RenderLayer, SectionLight, Shape};
+use ld_world::{BlockId, FluidKind, RenderLayer, SectionLight, Shape};
 
 /// Packed light used when no light data is given (tests): full sky light.
 const FULL_SKY: u8 = 0xF0;
@@ -235,7 +235,9 @@ fn visible_face(
     q[na] += step;
     let nid = n.get(q[0], q[1], q[2]);
     let ninfo = table.get(nid);
-    if ninfo.opaque || (nid == id && info.cull_same) {
+    if ninfo.opaque
+        || (info.cull_same && (nid == id || (info.fluid != FluidKind::None && info.fluid == ninfo.fluid)))
+    {
         return None;
     }
     // Ambient occlusion for the four corners, sampled around the cell in front.

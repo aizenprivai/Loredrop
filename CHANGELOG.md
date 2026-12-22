@@ -298,3 +298,42 @@
   1 damage per second, put out by water; flickering orange while burning.
 - `calm_in_light` (spider): ignores the player in light level 12+ unless hurt.
 - `WorldTime::sky_darkening` (0 by day, 11 at night). 3 new tests.
+
+### 2026-12-22 — Phase 8 (part 4): weather (rain, snow, thunderstorms)
+- **Weather simulation** (`ld_game::weather`): Minecraft-timed clear/rain/thunder
+  transitions with 5-second smooth fade-in/out (`rain_level`, `thunder_level`),
+  periodic lightning strikes with sky flash, and biome/altitude precipitation
+  rules (deserts stay dry, snowy plains and high mountain/taiga peaks get snow,
+  other biomes get rain). Unit-tested.
+- **Sky & precipitation rendering** (`ld_render`, `sky.wgsl`, `particles.wgsl`,
+  `loredrop::weather`): overcast storm clouds dim the sun, moon, stars and
+  daylight; new alpha-blended translucent particle pass draws rain streaks,
+  drifting snowflakes and jagged 3D lightning bolts around the camera while
+  respecting roofs, trees and cave ceilings (`surface_y`).
+- **Gameplay effects**: rain extinguishes fire on the player and prevents
+  zombies/skeletons from burning in daylight; thunderstorms add sky darkening
+  so hostiles can spawn on the surface during storms; nearby lightning strikes
+  deal 5 damage and ignite entities within 3.5 blocks.
+- **Settings & tools**: `gameplay.weather_cycle`, `graphics.weather_particles`,
+  `--weather <clear|rain|thunder>`, F3 weather & local precipitation display.
+
+### 2026-12-22 — Phase 8 (part 5): water/lava flow and falling sand/gravel
+- **Block properties** (`ld_world::block`, `assets/data/blocks.toml`): added
+  data-driven `fluid` (`none` | `water` | `lava`), `fluid_level` (0 source,
+  1–7 flowing, 8 falling) and `gravity` (`sand`, `gravel`); added flowing
+  water/lava states (`item = false`) and `obsidian` (with procedural texture in
+  `tools/gen_placeholder_textures.py`).
+- **Same-fluid face culling** (`ld_mesh`): source, flowing and falling blocks
+  of the same fluid cull internal faces seamlessly.
+- **Block simulation** (`loredrop::sim`): min-heap scheduled block updates
+  capped per tick (128/tick budget) — water flows 7 blocks every 5 ticks,
+  forms infinite sources from 2+ adjacent sources over solid/water, and dries
+  up when disconnected; lava flows 3 blocks every 30 ticks; water + lava creates
+  obsidian (lava source), cobblestone (flowing lava) or stone (water onto
+  flowing lava from above).
+- **Falling blocks**: unsupported `sand` and `gravel` spawn smoothly
+  interpolated `FallingBlock` entities with Minecraft gravity, cascade down
+  stacks, place themselves on solid ground, or drop as items when landing on
+  non-replaceable blocks such as torches.
+- **Platform**: verified native Windows build and Vulkan startup (`Intel(R) UHD
+  Graphics`). 165 automated tests across the workspace; clippy clean.

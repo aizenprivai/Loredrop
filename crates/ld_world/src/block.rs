@@ -105,6 +105,16 @@ pub enum Shape {
     Cross,
 }
 
+/// Liquid family for blocks that flow and share face culling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FluidKind {
+    #[default]
+    None,
+    Water,
+    Lava,
+}
+
 /// Everything known about one block type.
 #[derive(Debug, Clone)]
 pub struct BlockDef {
@@ -137,6 +147,12 @@ pub struct BlockDef {
     /// How much light it absorbs when light passes through, 0..15. Opaque
     /// cubes block light completely (15); leaves and water dim it (1).
     pub light_filter: u8,
+    /// Liquid family (`none`, `water`, `lava`).
+    pub fluid: FluidKind,
+    /// Fluid distance from source: `0` = source, `1..=7` = flowing, `8` = falling.
+    pub fluid_level: u8,
+    /// Whether this block falls under gravity when unsupported (sand, gravel).
+    pub gravity: bool,
 }
 
 impl BlockDef {
@@ -171,6 +187,10 @@ struct BlockEntry {
     item: Option<bool>,
     light: Option<u8>,
     light_filter: Option<u8>,
+    #[serde(default)]
+    fluid: FluidKind,
+    fluid_level: Option<u8>,
+    gravity: Option<bool>,
     #[serde(default)]
     textures: HashMap<String, String>,
     #[serde(default)]
@@ -230,6 +250,9 @@ impl BlockRegistry {
             tints: [Tint::None; 6],
             light: 0,
             light_filter: 0,
+            fluid: FluidKind::None,
+            fluid_level: 0,
+            gravity: false,
         })?;
         for e in file.block {
             if e.layer != RenderLayer::Invisible && e.textures.is_empty() {
@@ -241,9 +264,15 @@ impl BlockRegistry {
             if e.light.is_some_and(|l| l > 15) || e.light_filter.is_some_and(|l| l > 15) {
                 return Err(format!("block '{}': light values go from 0 to 15", e.name));
             }
+            if e.fluid_level.is_some_and(|l| l > 8) {
+                return Err(format!("block '{}': fluid_level goes from 0 to 8", e.name));
+            }
             reg.push(BlockDef {
                 light: e.light.unwrap_or(0),
                 light_filter: e.light_filter.unwrap_or(if opaque { 15 } else { 0 }),
+                fluid: e.fluid,
+                fluid_level: e.fluid_level.unwrap_or(0),
+                gravity: e.gravity.unwrap_or(false),
                 display: e.display.unwrap_or_else(|| e.name.clone()),
                 solid: e.solid.unwrap_or(e.layer != RenderLayer::Invisible && e.shape == Shape::Cube),
                 replaceable: e.replaceable.unwrap_or(false),

@@ -307,6 +307,7 @@ impl Mobs {
         target: Target,
         difficulty: Difficulty,
         sky_darkening: u8,
+        weather: &ld_game::weather::Weather,
     ) -> (Vec<MobEvent>, Vec<Death>) {
         self.tick += 1;
         self.claimed.clear();
@@ -334,7 +335,7 @@ impl Mobs {
                 physics(m, def, world, None, 0.0);
                 continue;
             }
-            self.daylight_fire(i, def, world, sky_darkening);
+            self.daylight_fire(i, def, world, sky_darkening, weather);
             if self.list[i].death_time > 0 {
                 continue; // burned to death this tick
             }
@@ -350,15 +351,25 @@ impl Mobs {
     }
 
     /// Zombies and skeletons catch fire in sunlight (8 s of fire, renewed while
-    /// in the sun, put out by water) and take 1 damage per second while burning.
-    fn daylight_fire(&mut self, i: usize, def: &MobDef, world: &World, sky_darkening: u8) {
+    /// in the sun, put out by water or rain) and take 1 damage per second while burning.
+    fn daylight_fire(
+        &mut self,
+        i: usize,
+        def: &MobDef,
+        world: &World,
+        sky_darkening: u8,
+        weather: &ld_game::weather::Weather,
+    ) {
         let m = &self.list[i];
         let eyes = feet_block(m.pos + DVec3::new(0.0, def.height * 0.85, 0.0));
-        let in_water =
-            world.map.block(feet_block(m.pos)).is_some_and(|b| world.registry.get(b).name == "water");
-        let sunny = sky_darkening < 4 && world.light_at(eyes).0 == 15;
+        let in_water = world
+            .map
+            .block(feet_block(m.pos))
+            .is_some_and(|b| world.registry.get(b).fluid == ld_world::FluidKind::Water);
+        let in_rain = crate::weather::is_exposed_to_rain(world, weather, m.pos + DVec3::new(0.0, 0.5, 0.0));
+        let sunny = !weather.is_raining() && sky_darkening < 4 && world.light_at(eyes).0 == 15;
         let m = &mut self.list[i];
-        if in_water {
+        if in_water || in_rain {
             m.burning = 0;
         } else if def.burns_in_daylight && sunny {
             m.burning = m.burning.max(160);
@@ -838,7 +849,8 @@ fn follow_path(m: &mut Mob) -> Option<DVec3> {
 /// steps, wall-climbing spiders, collisions.
 fn physics(m: &mut Mob, def: &MobDef, world: &World, dir: Option<DVec3>, speed_mod: f64) {
     let feet = feet_block(m.pos);
-    let in_water = world.map.block(feet).is_some_and(|id| world.registry.get(id).name == "water");
+    let in_water =
+        world.map.block(feet).is_some_and(|id| world.registry.get(id).fluid == ld_world::FluidKind::Water);
     let fluid = if in_water { Fluid::Water } else { Fluid::None };
     if let Some(d) = dir {
         // Mob acceleration: speed attribute × modifier, scaled so a zombie walks ≈ 2.3 blocks/s.

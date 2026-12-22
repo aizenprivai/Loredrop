@@ -1,7 +1,7 @@
 # Loredrop — Technical Architecture
 
-> **Status:** APPROVED v1.0 (Phase 1) · updated v1.7 during Phase 8
-> **Last updated:** 2026-11-14
+> **Status:** APPROVED v1.0 (Phase 1) · updated v1.8 during Phase 8
+> **Last updated:** 2026-12-22
 
 This document describes *how* Loredrop is built. *What* we build is in `GDD.md`.
 Each section starts with a plain-language summary, followed by technical detail.
@@ -386,6 +386,19 @@ measured on the director's hardware. CPU-side systems are measured here.
   cached in `World` (`SectionLight`, uniform sections cost nothing) and read
   by `World::light_at`; without data it falls back to a sky-visibility scan.
 - **Entities** get light through the top byte of `EntityVertex::color`.
+- **Weather** (`ld_game::weather` + `loredrop::weather`): pure weather state
+  machine adjusts `SkyState` (overcast colours, cloud cover in `sky_zenith.w`,
+  lightning flash in `sky_horizon.w` — keeping `CameraUniform` layout unchanged).
+  A lightweight alpha-blended `ParticleVertex` pass (`particles.wgsl`) runs
+  after translucent chunks for rain streaks, snowflakes and jagged 3D lightning
+  bolts, occluded by per-column `surface_y` scans so interiors stay dry.
+- **Fluid flow & falling blocks** (`loredrop::sim`): flowing water/lava levels
+  are represented as hidden `BlockId` states (`fluid`, `fluid_level` in
+  `blocks.toml`), automatically stored in palette-compressed chunks with
+  same-fluid face culling in `ld_mesh`. Block edits (`Game::set_world_block`)
+  schedule delayed updates in a min-heap capped at 128 updates/tick (5-tick
+  water, 30-tick lava, 2-tick gravity). Unsupported gravity blocks become
+  `FallingBlock` entities rendered through the existing entity cube pipeline.
 
 ## 13. Decisions approved in Phase 1
 

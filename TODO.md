@@ -11,7 +11,7 @@
 - [x] Simple 3D test environment
 - [x] Director approval of Phase 2 report (2026-11-14)
 - [x] Director tested on real hardware (Linux): 60 FPS VSync-capped, mouse OK
-- [ ] Uncapped FPS + GPU model; Windows/macOS startup (later)
+- [x] Windows startup confirmed (Vulkan on Intel UHD Graphics; 289 columns in 5.89 s); macOS & uncapped FPS later
 
 ## Deferred from Phase 2 (planned later)
 - [ ] In-game settings menu (Phase 11; file editing works now)
@@ -62,7 +62,7 @@
 - [ ] More ruin types (roads, gateways to the fire realm, villages of the survivors) — later
 - [ ] Aquifers (local underground water levels) — caves are always dry above Y −54
 - [ ] Non-cube blocks (slabs, stairs, snow layer, lower water surface)
-- [ ] Water/lava flow — Phase 8
+- [x] Water/lava flow (Phase 8 part 5)
 - [ ] More jagged mountain peaks
 - [ ] Fewer river loops / tiny inland ponds (tuning)
 - [ ] Biome-colour blend radius setting (fixed 3×3 now)
@@ -80,7 +80,7 @@
 - [x] Director approval of Phase 5 report
 
 ## Deferred from Phase 5
-- [ ] Falling blocks (sand, gravel) — Minecraft core behaviour, not yet implemented
+- [x] Falling blocks (sand, gravel) — Phase 8 part 5
 - [ ] Leaf decay, saplings, tree growth; seeds and farming (hoes till soil)
 - [ ] Chests (item storage block), torches (needs lighting, Phase 8), doors, ladders, beds, signs
 - [x] Armour equipping and protection (Phase 6)
@@ -143,8 +143,8 @@
 - [x] Part 1: day/night cycle (Minecraft timing), sky gradient, sunrise/sunset glow, sun, moon phases, stars; daylight dims the world; settings + `--time`; F3 clock
 - [x] Part 2: lighting — sky + block light (flood fill per mesh job), smooth lighting, dark caves, cave fog, lava/lit furnace/torch light, torch block + recipe, brightness setting
 - [x] Part 3: spawning by light level (surface at night, caves), zombies/skeletons burn in daylight, spiders calm in bright light
-- [ ] Part 4: weather (rain, snow, thunderstorms)
-- [ ] Part 5: water/lava flow; falling sand and gravel
+- [x] Part 4: weather (rain, snow, thunderstorms, lightning bolts, overcast sky, biome precipitation, fire extinguishing, `--weather`, F3 weather)
+- [x] Part 5: water/lava flow (levels, infinite water, water+lava → obsidian/cobblestone/stone); falling sand and gravel (with torch item-drop)
 - [ ] Part 6: seasons (design questions for the director first)
 - [ ] Part 7: audio (kira): ambient, block, creature sounds; music system
 - [ ] Phase 8 report, launch the game for the director
@@ -153,7 +153,7 @@
 ## Deferred from Phase 8
 - [ ] Fog toward the sunset should take the glow colour (now always the horizon colour)
 - [ ] Wall torches (torches only stand on the ground for now)
-- [ ] Sub-block geometry in the chunk vertex format (needed for real torch models, slabs, stairs)
+- [ ] Sub-block geometry in the chunk vertex format (needed for real torch models, slabs, stairs, sloped flowing water surfaces)
 
 ## Infrastructure
 - [x] Local git repository with history
