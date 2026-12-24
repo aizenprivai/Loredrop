@@ -32,12 +32,13 @@ ld_assets  = { path = "crates/ld_assets" }
 ld_game    = { path = "crates/ld_game" }
 
 # --- platform / graphics ---
-wgpu     = "30"       # GPU abstraction; Vulkan is our primary backend.
+wgpu     = { version = "30", default-features = false, features = ["std", "parking_lot", "dx12", "wgsl"] } # GPU abstraction; desktop adds vulkan/gles/metal via ld_render default features.
 winit    = "0.30"     # Windowing + OS input events (0.31 is still beta).
 pollster = "1"        # Blocks on wgpu's async setup calls at startup.
 egui       = { version = "0.37", features = ["default_fonts"] } # Immediate-mode UI for the debug overlay and settings menus.
-egui-wgpu  = "0.37"
+egui-wgpu  = { version = "0.37", default-features = false }
 egui-winit = { version = "0.37", default-features = false, features = ["links", "wayland", "x11"] }
+raw-window-handle = "0.6"
 bytemuck = { version = "1", features = ["derive"] } # Safe casting of vertex data to bytes.
 
 # --- math / data ---

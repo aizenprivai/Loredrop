@@ -25,19 +25,11 @@
 //! ```
 
 mod app;
-mod entities;
-mod frame_stats;
-mod game;
-mod hud;
-mod icons;
-mod interaction;
-mod mobs;
-mod overlay;
-mod screens;
-mod settings_file;
-mod sim;
-mod weather;
-mod world;
+
+pub use loredrop::{
+    bootstrap, entities, frame_stats, game, hud, icons, interaction, mobs, overlay, screens, settings_file,
+    sim, weather, world,
+};
 
 use std::path::PathBuf;
 

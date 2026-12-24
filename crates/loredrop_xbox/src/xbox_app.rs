@@ -1,0 +1,547 @@
+//! Loredrop Xbox Series S game loop, DX12 `Renderer` orchestration, and TV-scaled `egui` UI.
+
+use crate::gamepad::{GamepadDriver, poll_primary_gamepad};
+use ld_config::{Backend, Settings};
+use ld_input::{Action, InputState};
+use ld_render::{Camera, FrameParams, Renderer, UiFrame};
+use loredrop::bootstrap::{FOLIAGE_TINT, GRASS_TINT, Loaded, UNDERWATER, load_game};
+use loredrop::frame_stats::FrameStats;
+use loredrop::game::{Game, GameMode, TICKS_PER_SECOND};
+use loredrop::overlay::{self, OverlayData};
+use loredrop::{hud, icons, mobs, screens, settings_file, weather};
+use std::path::PathBuf;
+use std::time::Instant;
+
+const TICK: f64 = 1.0 / TICKS_PER_SECOND;
+const MAX_TICKS_PER_FRAME: u32 = 10;
+
+/// Computes an appropriate TV 10-foot UI scale factor for the given physical
+/// viewport height (e.g. 1.5 at 1080p, 3.0 at 4K).
+pub fn tv_pixels_per_point(height_px: u32, user_scale: f32) -> f32 {
+    let base = (height_px as f32 / 720.0).clamp(1.0, 4.0);
+    (base * user_scale.clamp(0.75, 2.0)).clamp(1.0, 4.0)
+}
+
+/// Self-contained Xbox Series S Loredrop runtime driven by the UWP `CoreWindow` loop.
+pub struct XboxApp {
+    settings: Settings,
+    settings_path: PathBuf,
+    input: InputState,
+    gamepad: GamepadDriver,
+    game: Game,
+    stats: FrameStats,
+    renderer: Renderer,
+    egui_ctx: egui::Context,
+    icon_textures: Vec<egui::TextureHandle>,
+    stat_icons: hud::StatIcons,
+    looks: Vec<loredrop::entities::ItemLook>,
+    crack_layers: [u32; 10],
+    layers: std::collections::HashMap<String, u32>,
+    entity_vertices: Vec<ld_render::EntityVertex>,
+    particle_vertices: Vec<ld_render::ParticleVertex>,
+    size: (u32, u32),
+    last_frame: Instant,
+    started: Instant,
+    last_perf_log: Instant,
+    accumulator: f64,
+    show_debug: bool,
+    world_ready_logged: bool,
+    fog_sky: f32,
+    screen: screens::Screen,
+    menu: screens::MenuState,
+    pending_close: bool,
+}
+
+impl XboxApp {
+    /// Initializes Loredrop on an Xbox UWP `CoreWindow` handle using DirectX 12.
+    pub fn new<W>(
+        window: W,
+        size: (u32, u32),
+        local_folder: PathBuf,
+    ) -> Result<Self, Box<dyn std::error::Error>>
+    where
+        W: ld_render::wgpu::WindowHandle
+            + ld_render::wgpu::rwh::HasDisplayHandle
+            + std::fmt::Debug
+            + Clone
+            + 'static,
+    {
+        let settings_path = local_folder.join("settings.toml");
+        let mut settings = settings_file::load_or_create(&settings_path);
+        // Xbox Series S only supports DirectX 12; always force DX12 + VSync.
+        settings.graphics.backend = Backend::Dx12;
+        settings.graphics.vsync = true;
+
+        let Loaded {
+            world,
+            textures,
+            items,
+            recipes,
+            drops,
+            lore,
+            mobs: mob_reg,
+            icons: raw_icons,
+            looks,
+            crack_layers,
+            layers,
+        } = load_game(&settings, None)?;
+
+        let mut renderer = Renderer::new(window, size, Backend::Dx12, true)?;
+        renderer.set_block_textures(textures.size, &textures.layers, settings.graphics.mipmap_levels);
+
+        let egui_ctx = egui::Context::default();
+        let icon_textures = raw_icons
+            .iter()
+            .enumerate()
+            .map(|(i, px)| {
+                let img = egui::ColorImage::from_rgba_unmultiplied([icons::SIZE, icons::SIZE], px);
+                egui_ctx.load_texture(format!("icon{i}"), img, egui::TextureOptions::NEAREST)
+            })
+            .collect();
+        let assets = ld_assets::find_assets_dir().unwrap_or_else(|| PathBuf::from("assets"));
+        let stat_icons = hud::StatIcons::load(&egui_ctx, &assets);
+
+        let mut game = Game::new(world, items, recipes, drops, false);
+        game.lore = lore;
+        game.mobs = mobs::Mobs::new(mob_reg);
+        game.set_start_mode(match settings.gameplay.game_mode {
+            ld_config::GameModeSetting::Survival => GameMode::Survival,
+            ld_config::GameModeSetting::Creative => GameMode::Creative,
+        });
+
+        let now = Instant::now();
+        log::info!(
+            "XboxApp initialized: {}x{}, backend={}, adapter={}",
+            size.0,
+            size.1,
+            renderer.info().backend,
+            renderer.info().adapter
+        );
+
+        Ok(Self {
+            show_debug: settings.interface.show_debug_overlay,
+            settings,
+            settings_path,
+            input: InputState::new(),
+            gamepad: GamepadDriver::new(),
+            game,
+            stats: FrameStats::new(),
+            renderer,
+            egui_ctx,
+            icon_textures,
+            stat_icons,
+            looks,
+            crack_layers,
+            layers,
+            entity_vertices: Vec::new(),
+            particle_vertices: Vec::new(),
+            size,
+            last_frame: now,
+            started: now,
+            last_perf_log: now,
+            accumulator: 0.0,
+            world_ready_logged: false,
+            fog_sky: 1.0,
+            screen: screens::Screen::None,
+            menu: screens::MenuState::default(),
+            pending_close: false,
+        })
+    }
+
+    pub fn resize(&mut self, w: u32, h: u32) {
+        if w > 0 && h > 0 && (w, h) != self.size {
+            self.size = (w, h);
+            self.renderer.resize(w, h);
+            log::info!("Xbox viewport resized to {w}x{h}");
+        }
+    }
+
+    /// Persists settings cleanly when UWP sends `Suspending`.
+    pub fn on_suspend(&self) {
+        log::info!("UWP Suspending: flushing settings to {}", self.settings_path.display());
+        settings_file::save(&self.settings_path, &self.settings);
+    }
+
+    fn open_screen(&mut self, screen: screens::Screen) {
+        self.screen = screen;
+        self.game.input_blocked = true;
+        self.input.release_all();
+    }
+
+    fn close_screen(&mut self) {
+        let creative = self.game.mode == GameMode::Creative;
+        screens::return_cursor(&mut self.menu, &mut self.game.inventory, &self.game.items, creative);
+        screens::return_grid(&mut self.menu, &mut self.game.inventory, &self.game.items);
+        self.screen = screens::Screen::None;
+        self.game.input_blocked = false;
+        self.input.release_all();
+    }
+
+    /// Runs one frame: polls Xbox controller, steps 20 TPS simulation, streams
+    /// chunks, draws TV-scaled `egui` UI, and presents via DX12.
+    pub fn frame(&mut self) -> Result<(), ld_render::RenderError> {
+        let now = Instant::now();
+        let dt = now - self.last_frame;
+        self.last_frame = now;
+        self.stats.record_frame(now, dt);
+
+        let ppp = tv_pixels_per_point(self.size.1, self.settings.interface.gui_scale);
+        let screen_pts = egui::Vec2::new(self.size.0 as f32 / ppp, self.size.1 as f32 / ppp);
+
+        // --- Xbox Gamepad ---
+        let menu_open = self.screen != screens::Screen::None;
+        let pad_snap = poll_primary_gamepad();
+        let menu_pad =
+            self.gamepad.update(pad_snap, dt.as_secs_f32().min(0.1), menu_open, screen_pts, &mut self.input);
+        if menu_pad.close_requested && !matches!(self.screen, screens::Screen::Death { .. }) {
+            self.close_screen();
+        }
+
+        // --- Fixed 20 TPS simulation ---
+        self.accumulator += dt.as_secs_f64().min(0.5);
+        let mut ticks = 0;
+        while self.accumulator >= TICK && ticks < MAX_TICKS_PER_FRAME {
+            self.game.tick(&mut self.input, &self.settings);
+            self.stats.record_tick(now);
+            self.accumulator -= TICK;
+            ticks += 1;
+        }
+        if ticks == MAX_TICKS_PER_FRAME {
+            self.accumulator = 0.0;
+        }
+        let alpha = self.accumulator / TICK;
+
+        // --- Per-frame look & toggles ---
+        let (dx, dy) = self.input.take_mouse_delta();
+        if self.screen == screens::Screen::None {
+            self.game.look(dx, dy, &self.settings);
+        }
+        if self.input.take_press(Action::ToggleDebugOverlay) {
+            self.show_debug = !self.show_debug;
+        }
+        let dead_screen = matches!(self.screen, screens::Screen::Death { .. });
+        if self.input.take_press(Action::Inventory) && !dead_screen {
+            if self.screen == screens::Screen::None {
+                self.open_screen(screens::Screen::Inventory);
+            } else {
+                self.close_screen();
+            }
+        }
+        if self.input.take_press(Action::Journal) && !dead_screen {
+            if self.screen == screens::Screen::Journal {
+                self.close_screen();
+            } else if self.screen == screens::Screen::None {
+                self.open_screen(screens::Screen::Journal);
+            }
+        }
+        if self.input.take_press(Action::SwitchGameMode) {
+            self.game.mode = match self.game.mode {
+                GameMode::Creative => GameMode::Survival,
+                GameMode::Survival => GameMode::Creative,
+            };
+            if self.game.mode == GameMode::Survival {
+                self.game.player.flying = false;
+            }
+            log::info!("game mode: {:?}", self.game.mode);
+        }
+
+        if std::mem::take(&mut self.pending_close) {
+            if matches!(self.screen, screens::Screen::Death { .. }) {
+                self.game.respawn();
+            }
+            self.close_screen();
+        }
+        if self.game.stats.is_dead() && !matches!(self.screen, screens::Screen::Death { .. }) {
+            let message = self.game.stats.death.map(|d| d.death_message()).unwrap_or("You died").to_string();
+            self.menu = screens::MenuState::default();
+            self.screen = screens::Screen::None;
+            self.game.on_death();
+            self.open_screen(screens::Screen::Death { message });
+        }
+        if let Some(screen) = self.game.open_request.take()
+            && self.screen == screens::Screen::None
+        {
+            self.open_screen(screen);
+        }
+
+        // --- World streaming ---
+        let center = self.game.player_chunk();
+        self.game.world.update(
+            center,
+            self.settings.graphics.render_distance,
+            self.settings.performance.chunk_uploads_per_frame,
+            &mut self.renderer,
+        );
+        if !self.world_ready_logged && self.game.world.is_settled(center) {
+            self.world_ready_logged = true;
+            log::info!(
+                "world ready on Xbox: {} columns meshed in {:.2} s (RD {})",
+                self.game.world.stats(center).columns_ready,
+                self.started.elapsed().as_secs_f64(),
+                self.settings.graphics.render_distance
+            );
+        }
+
+        // Periodic performance telemetry every 10 seconds for hardware validation logs.
+        if now.duration_since(self.last_perf_log).as_secs() >= 10 {
+            self.last_perf_log = now;
+            let s = self.stats.summary();
+            let ws = self.game.world.stats(center);
+            log::info!(
+                "perf: {} fps (avg {:.2} ms, worst {:.2} ms), {} tps, cols={}/{}, world={:.1} MB, pad={}",
+                s.fps,
+                s.avg_ms,
+                s.worst_ms,
+                s.tps,
+                ws.columns_ready,
+                ws.columns_loaded,
+                ws.world_bytes as f64 / 1e6,
+                pad_snap.connected
+            );
+        }
+
+        // --- Synthesize egui RawInput for TV viewport + Xbox virtual cursor ---
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen_pts)),
+            time: Some(self.started.elapsed().as_secs_f64()),
+            ..Default::default()
+        };
+        if self.screen != screens::Screen::None {
+            raw.events.push(egui::Event::PointerMoved(menu_pad.cursor_pos));
+            if menu_pad.primary_changed {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: menu_pad.cursor_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: menu_pad.primary_down,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            if menu_pad.secondary_changed {
+                raw.events.push(egui::Event::PointerButton {
+                    pos: menu_pad.cursor_pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed: menu_pad.secondary_down,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            if menu_pad.scroll_y.abs() > 0.1 {
+                raw.events.push(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::Vec2::new(0.0, menu_pad.scroll_y),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+        }
+
+        let mut inv = std::mem::take(&mut self.game.inventory);
+        let furnace_pos = match &self.screen {
+            screens::Screen::Furnace(p) => Some(*p),
+            _ => None,
+        };
+        let mut furnace = furnace_pos.and_then(|p| self.game.furnaces.remove(&p));
+        let overlay_data = OverlayData {
+            stats: self.stats.summary(),
+            game: &self.game,
+            gpu: self.renderer.info(),
+            render: self.renderer.stats(),
+            resolution: self.size,
+            vsync: self.settings.graphics.vsync,
+            fps_limit: self.settings.graphics.fps_limit,
+            mouse_captured: self.screen == screens::Screen::None,
+            world: self.game.world.stats(center),
+            render_distance: self.settings.graphics.render_distance,
+            menu_open: self.screen != screens::Screen::None,
+        };
+        let show_debug = self.show_debug;
+        let creative = self.game.mode == GameMode::Creative;
+        let is_menu_open = self.screen != screens::Screen::None;
+        let strength = self.game.attack_strength();
+        let stat_icons = &self.stat_icons;
+        let bars = (!creative).then(|| hud::Bars {
+            health: self.game.stats.health,
+            food: self.game.stats.food,
+            armor: self.game.armor_points(),
+            air: (self.game.stats.air < ld_game::stats::MAX_AIR).then_some(self.game.stats.air),
+            hurt_flash: self.game.stats.hurt_flash,
+            eating: self.game.eating as f32 / 32.0,
+        });
+        let (inv_ref, items, icon_tex, recipes) =
+            (&mut inv, &self.game.items, &self.icon_textures, &self.game.recipes);
+        let (lore, journal) = (&self.game.lore, &self.game.journal);
+        let (screen, menu) = (&self.screen, &mut self.menu);
+        let cursor_pos = self.gamepad.cursor_pos();
+
+        let mut close_requested = false;
+        let out = self.egui_ctx.run_ui(raw, |ui| {
+            overlay::draw(ui.ctx(), show_debug, &overlay_data);
+            hud::draw_hotbar(ui.ctx(), inv_ref, icon_tex, items);
+            if let Some(b) = &bars {
+                hud::draw_bars(ui.ctx(), stat_icons, b);
+            }
+            if !is_menu_open {
+                hud::draw_attack_indicator(ui.ctx(), strength);
+            }
+            let mut m = screens::MenuCtx {
+                inventory: inv_ref,
+                items,
+                icons: icon_tex,
+                creative,
+                state: menu,
+                recipes,
+                furnace: furnace.as_mut(),
+                lore,
+                journal,
+            };
+            close_requested = screens::draw(ui.ctx(), screen, &mut m);
+            if is_menu_open {
+                // Render a high-contrast Xbox virtual cursor ring on top of open menus.
+                let painter = ui
+                    .ctx()
+                    .layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("xbox_cursor")));
+                painter.circle_stroke(
+                    cursor_pos,
+                    9.0,
+                    egui::Stroke::new(2.5, egui::Color32::from_rgb(245, 220, 90)),
+                );
+                painter.circle_filled(cursor_pos, 2.5, egui::Color32::WHITE);
+            }
+        });
+        let _ = overlay_data;
+        if let (Some(p), Some(f)) = (furnace_pos, furnace) {
+            self.game.furnaces.insert(p, f);
+        }
+        self.game.inventory = inv;
+        self.pending_close |= close_requested;
+
+        let ui_frame = UiFrame {
+            primitives: self.egui_ctx.tessellate(out.shapes, ppp),
+            textures_delta: out.textures_delta,
+            pixels_per_point: ppp,
+        };
+
+        // --- 3D World Render ---
+        let eye = self.game.eye_position(alpha);
+        let underwater = self
+            .game
+            .world
+            .map
+            .block(ld_core::coords::BlockPos::new(
+                eye.x.floor() as i32,
+                eye.y.floor() as i32,
+                eye.z.floor() as i32,
+            ))
+            .is_some_and(|b| self.game.world.registry.get(b).fluid == ld_world::FluidKind::Water);
+        let sky = self.game.weather.apply_to_sky(self.game.time.sky());
+        let eye_sky = self.game.world.light_at(ld_core::coords::BlockPos::new(
+            eye.x.floor() as i32,
+            eye.y.floor() as i32,
+            eye.z.floor() as i32,
+        ));
+        let target = (eye_sky.0 as f32 / 15.0).powi(2);
+        self.fog_sky += (target - self.fog_sky) * 0.05;
+        let fog_color = sky.horizon.map(|c| c * self.fog_sky);
+        let params = FrameParams {
+            camera: Camera {
+                position: eye,
+                yaw_deg: self.game.yaw,
+                pitch_deg: self.game.pitch,
+                fov_deg: self.settings.graphics.fov,
+            },
+            sky_color: if underwater { UNDERWATER } else { fog_color },
+            fog: if underwater { Some((2.0, 28.0)) } else { None }.or(self.settings.graphics.fog.then(
+                || {
+                    let end = self.settings.graphics.render_distance as f32 * 16.0 - 4.0;
+                    (end * 0.7, end)
+                },
+            )),
+            grass_tint: GRASS_TINT,
+            foliage_tint: FOLIAGE_TINT,
+            sky: (!underwater).then_some(ld_render::SkyParams {
+                zenith: sky.zenith,
+                horizon: sky.horizon,
+                glow: sky.glow,
+                glow_strength: sky.glow_strength,
+                sun_dir: sky.sun_dir,
+                stars: sky.stars,
+                moon_phase: sky.moon_phase,
+                overcast: sky.overcast,
+                lightning: sky.lightning,
+            }),
+            daylight: sky.daylight,
+            brightness: self.settings.graphics.brightness as f32 / 100.0,
+        };
+
+        self.entity_vertices.clear();
+        let time = self.started.elapsed().as_secs_f32();
+        let world = &self.game.world;
+        let light_of = |p: glam::DVec3| {
+            let (s, b) = world.light_at(ld_core::coords::BlockPos::new(
+                p.x.floor() as i32,
+                p.y.floor() as i32,
+                p.z.floor() as i32,
+            ));
+            ld_world::light::pack(s, b)
+        };
+        self.game.entities.build_vertices(eye, time, &self.looks, &light_of, &mut self.entity_vertices);
+        let layers = &self.layers;
+        let layer_of = |name: &str| layers.get(&format!("entity/{name}")).copied().unwrap_or(0);
+        let arrow_layer = layers.get("item/arrow").copied().unwrap_or(0);
+        let (items, looks) = (&self.game.items, &self.looks);
+        let block_look = |b: ld_world::BlockId| match looks.get(items.for_block(b)?.0 as usize)? {
+            loredrop::entities::ItemLook::Cube { layers, tints } => Some((*layers, *tints)),
+            loredrop::entities::ItemLook::Flat { .. } => None,
+        };
+        self.game.mobs.build_vertices(
+            eye,
+            alpha,
+            &layer_of,
+            &block_look,
+            arrow_layer,
+            &light_of,
+            &mut self.entity_vertices,
+        );
+        self.game.sim.build_vertices(eye, alpha, &block_look, &light_of, &mut self.entity_vertices);
+        if let Some((pos, progress)) = self.game.breaking {
+            let stage = ((progress * 10.0) as usize).min(9);
+            let min = glam::DVec3::new(pos.x as f64, pos.y as f64, pos.z as f64);
+            let start = self.entity_vertices.len();
+            loredrop::entities::crack_vertices(&mut self.entity_vertices, min, eye, self.crack_layers[stage]);
+            loredrop::entities::set_light(&mut self.entity_vertices[start..], light_of(eye));
+        }
+        self.renderer.set_entities(&self.entity_vertices);
+        self.particle_vertices.clear();
+        if !underwater {
+            weather::build_weather_particles(
+                &self.game.world,
+                &self.game.weather,
+                &self.game.lightning,
+                eye,
+                sky.daylight,
+                time,
+                self.settings.graphics.weather_particles,
+                &mut self.particle_vertices,
+            );
+        }
+        self.renderer.set_particles(&self.particle_vertices);
+        self.renderer.set_outline(self.game.target.map(|h| {
+            let min = glam::DVec3::new(h.pos.x as f64, h.pos.y as f64, h.pos.z as f64);
+            (min, min + glam::DVec3::ONE)
+        }));
+
+        let _ = self.renderer.render(&params, Some(ui_frame), false)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tv_scaling_fits_1080p_and_4k_comfortably() {
+        assert!((tv_pixels_per_point(1080, 1.0) - 1.5).abs() < 1e-4);
+        assert!((tv_pixels_per_point(2160, 1.0) - 3.0).abs() < 1e-4);
+    }
+}

@@ -1,0 +1,37 @@
+[package]
+name = "loredrop_xbox"
+description = "Loredrop Xbox Series S Developer Mode (UWP / DirectX 12) executable."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+loredrop = { path = "../loredrop", default-features = false }
+ld_core = { workspace = true }
+ld_config = { workspace = true }
+ld_render = { workspace = true, default-features = false }
+ld_input = { workspace = true }
+ld_world = { workspace = true }
+ld_game = { workspace = true }
+ld_assets = { workspace = true }
+egui = { workspace = true }
+glam = { workspace = true }
+raw-window-handle = { workspace = true }
+log = { workspace = true }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows = { version = "0.62", features = [
+    "ApplicationModel",
+    "ApplicationModel_Activation",
+    "ApplicationModel_Core",
+    "Foundation",
+    "Foundation_Collections",
+    "Gaming_Input",
+    "Graphics_Display",
+    "Storage",
+    "Storage_Search",
+    "UI_Core",
+] }
+windows-core = "0.62"

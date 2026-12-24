@@ -24,6 +24,7 @@ pub use chunks::{ChunkStats, EntityVertex, ParticleVertex};
 pub use gpu::{GpuInfo, RenderError};
 pub use mesh::{MeshId, Vertex};
 pub use screenshot::Screenshot;
+pub use wgpu;
 
 use glam::DVec3;
 use ld_config::Backend;

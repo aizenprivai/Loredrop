@@ -7,6 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["vulkan", "gles", "metal"]
+vulkan = ["wgpu/vulkan"]
+gles = ["wgpu/gles"]
+metal = ["wgpu/metal"]
+
 [dependencies]
 ld_config = { workspace = true }
 wgpu = { workspace = true }

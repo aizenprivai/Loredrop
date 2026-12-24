@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// Rolling record of recent frame and tick times.
+#[derive(Default)]
 pub struct FrameStats {
     frames: VecDeque<(Instant, Duration)>,
     ticks: VecDeque<Instant>,
