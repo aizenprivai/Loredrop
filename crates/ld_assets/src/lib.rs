@@ -128,24 +128,75 @@ impl TextureSet {
 /// Name of the built-in placeholder texture, always layer 0.
 pub const MISSING: &str = "<missing>";
 
+/// Discovers unpacked Minecraft or Loredrop resource pack folders inside
+/// `packs_root` (sorted alphabetically; later packs override earlier ones).
+pub fn discover_resource_packs(packs_root: &Path) -> Vec<PathBuf> {
+    let Ok(dir) = std::fs::read_dir(packs_root) else {
+        return Vec::new();
+    };
+    let mut packs: Vec<PathBuf> = dir
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_dir()
+                && (p.join("assets").join("minecraft").join("textures").is_dir()
+                    || p.join("textures").is_dir())
+        })
+        .collect();
+    packs.sort();
+    packs
+}
+
+/// Resolves a texture path across active resource packs (supporting both
+/// Minecraft Java `assets/minecraft/textures/...` and Loredrop `textures/...`
+/// layouts) before falling back to the built-in `assets/` directory.
+fn resolve_texture_path(assets: &Path, packs: &[PathBuf], name: &str) -> PathBuf {
+    let (sub, file) = if let Some(item) = name.strip_prefix("item/") {
+        ("item", format!("{item}.png"))
+    } else if let Some(skin) = name.strip_prefix("entity/") {
+        ("entity", format!("{skin}.png"))
+    } else {
+        ("block", format!("{name}.png"))
+    };
+    // Later packs have higher priority (Minecraft resource pack stacking order).
+    for pack in packs.iter().rev() {
+        let mc = pack.join("assets").join("minecraft").join("textures").join(sub).join(&file);
+        if mc.is_file() {
+            return mc;
+        }
+        let native = pack.join("textures").join(sub).join(&file);
+        if native.is_file() {
+            return native;
+        }
+    }
+    assets.join("textures").join(sub).join(&file)
+}
+
 /// Loads every named texture into one set (block textures, plus item
 /// sprites named `item/<name>`). Textures of different sizes are scaled
 /// (nearest-neighbour, keeping the pixel-art look) to the largest size found.
 /// Tall images (animation strips, e.g. 16×512 water) use their first frame
 /// until texture animation is implemented.
 pub fn load_block_textures(assets: &Path, names: &[String]) -> TextureSet {
-    let dir = assets.join("textures").join("block");
+    let packs_root = std::env::var("LOREDROP_RESOURCEPACKS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("resourcepacks"));
+    let packs = discover_resource_packs(&packs_root);
+    if !packs.is_empty() {
+        log::info!(
+            "ld_assets: applying {} Minecraft/Loredrop resource pack(s) from {}",
+            packs.len(),
+            packs_root.display()
+        );
+    }
+    load_block_textures_with_packs(assets, &packs, names)
+}
+
+/// Same as [`load_block_textures`], explicitly specifying resource pack overlay directories.
+pub fn load_block_textures_with_packs(assets: &Path, packs: &[PathBuf], names: &[String]) -> TextureSet {
     let mut loaded: Vec<(String, Option<image::RgbaImage>)> = Vec::new();
     for name in names {
-        // "item/<name>" refers to an item sprite (used when items are shown in
-        // the world, e.g. dropped on the ground); everything else is a block texture.
-        let path = if let Some(item) = name.strip_prefix("item/") {
-            assets.join("textures").join("item").join(format!("{item}.png"))
-        } else if let Some(skin) = name.strip_prefix("entity/") {
-            assets.join("textures").join("entity").join(format!("{skin}.png")) // creature skins
-        } else {
-            dir.join(format!("{name}.png"))
-        };
+        let path = resolve_texture_path(assets, packs, name);
         let img = match image::open(&path) {
             Ok(i) => {
                 let mut rgba = i.to_rgba8();

@@ -5,6 +5,7 @@ use egui::{Align2, Color32, FontId, Pos2, Stroke, Vec2};
 use ld_config::Settings;
 use ld_game::season::Season;
 use loredrop::game::GameMode;
+use loredrop::hud_mods::HudMods;
 
 /// Target frame-pacing mode selectable live from the Xbox Pause Menu.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,20 +38,31 @@ impl PerfMode {
     }
 }
 
+/// Active tab inside the Xbox Console Pause Menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PauseTab {
+    #[default]
+    Settings,
+    Mods,
+}
+
 /// Actions returned from the Xbox Pause & Settings menu.
 #[derive(Debug, Default)]
 pub struct PauseMenuResult {
     pub resume: bool,
     pub toggle_mode: bool,
     pub save_settings: bool,
+    pub save_world: bool,
     pub perf_mode_changed: Option<PerfMode>,
 }
 
-/// Draws the centered Xbox Pause & Settings menu.
+/// Draws the centered Xbox Pause & Settings / Mod Loader menu.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_pause_menu(
     ctx: &egui::Context,
+    tab: &mut PauseTab,
     settings: &mut Settings,
+    hud_mods: &mut HudMods,
     mode: GameMode,
     perf_mode: PerfMode,
     season_override: &mut Option<Season>,
@@ -58,6 +70,7 @@ pub fn draw_pause_menu(
     show_debug: &mut bool,
     show_prompts: &mut bool,
     fps_now: u32,
+    pack_count: usize,
 ) -> PauseMenuResult {
     let mut res = PauseMenuResult::default();
     let screen = ctx.content_rect();
@@ -96,10 +109,10 @@ pub fn draw_pause_menu(
                     ui.separator();
                     ui.add_space(8.0);
 
-                    // Primary Resume button
+                    // Primary Resume button + Tab Switcher
                     if ui
                         .add_sized(
-                            [380.0, 34.0],
+                            [390.0, 34.0],
                             egui::Button::new(
                                 egui::RichText::new("Resume Game  [B / Menu]").size(15.0).strong(),
                             ),
@@ -108,7 +121,43 @@ pub fn draw_pause_menu(
                     {
                         res.resume = true;
                     }
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        if ui.selectable_label(*tab == PauseTab::Settings, "Settings & World").clicked() {
+                            *tab = PauseTab::Settings;
+                        }
+                        if ui.selectable_label(*tab == PauseTab::Mods, "Mod Loader & HUD Modules").clicked() {
+                            *tab = PauseTab::Mods;
+                        }
+                    });
+                    ui.separator();
+                    ui.add_space(6.0);
+
+                    if *tab == PauseTab::Mods {
+                        ui.label(
+                            egui::RichText::new("Modular Client HUD & Optional Mods (toggle live)")
+                                .size(13.5)
+                                .color(Color32::from_rgb(170, 210, 255)),
+                        );
+                        ui.add_space(4.0);
+                        ui.checkbox(&mut hud_mods.armor_hud, "Armor HUD (equipped gear + durability %)");
+                        ui.checkbox(&mut hud_mods.fps_pill, "FPS / Frame Time / TPS Pill");
+                        ui.checkbox(&mut hud_mods.coords_pill, "Coordinates (XYZ) Pill");
+                        ui.checkbox(&mut hud_mods.clock_pill, "Day / Clock / Season Pill");
+                        ui.checkbox(&mut hud_mods.target_block_hud, "Target Block Info HUD (WAILA)");
+                        ui.add_space(4.0);
+                        ui.checkbox(&mut hud_mods.fullbright, "Fullbright (Night-Vision Gamma Boost)");
+                        ui.checkbox(&mut hud_mods.zoom, "OptiFine-Style Zoom (30° FOV)");
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "Minecraft Texture Packs loaded: {pack_count}  (drop packs in LocalState\\resourcepacks\\)"
+                            ))
+                            .size(12.0)
+                            .color(Color32::from_gray(185)),
+                        );
+                    } else {
 
                     // Performance Mode selector (60 VSync / 120 FPS / Uncapped)
                     ui.horizontal(|ui| {
@@ -175,11 +224,14 @@ pub fn draw_pause_menu(
                     });
 
                     ui.add_space(10.0);
-                    if ui
-                        .add_sized([380.0, 30.0], egui::Button::new("Save Settings to Xbox LocalState"))
-                        .clicked()
-                    {
-                        res.save_settings = true;
+                    ui.horizontal(|ui| {
+                        if ui.add_sized([190.0, 30.0], egui::Button::new("Save World Now")).clicked() {
+                            res.save_world = true;
+                        }
+                        if ui.add_sized([190.0, 30.0], egui::Button::new("Save Settings")).clicked() {
+                            res.save_settings = true;
+                        }
+                    });
                     }
                 });
         });

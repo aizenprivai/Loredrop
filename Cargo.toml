@@ -30,6 +30,7 @@ ld_physics = { path = "crates/ld_physics" }
 ld_worldgen = { path = "crates/ld_worldgen" }
 ld_assets  = { path = "crates/ld_assets" }
 ld_audio   = { path = "crates/ld_audio" }
+ld_save    = { path = "crates/ld_save" }
 ld_game    = { path = "crates/ld_game" }
 
 # --- platform / graphics ---

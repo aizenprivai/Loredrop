@@ -73,6 +73,7 @@ fn main() {
         // SAFETY: Called once at process startup before any worker threads exist.
         unsafe {
             std::env::set_var("LOREDROP_ASSETS", &assets);
+            std::env::set_var("LOREDROP_RESOURCEPACKS", local.join("resourcepacks"));
         }
         log::info!("Packaged assets directory: {}", assets.display());
     }

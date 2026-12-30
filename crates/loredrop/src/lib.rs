@@ -10,6 +10,7 @@ pub mod entities;
 pub mod frame_stats;
 pub mod game;
 pub mod hud;
+pub mod hud_mods;
 pub mod icons;
 pub mod interaction;
 pub mod mobs;

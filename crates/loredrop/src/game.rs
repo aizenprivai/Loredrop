@@ -106,6 +106,10 @@ pub struct Game {
     pub season_override: Option<ld_game::season::Season>,
     /// Sound events queued during ticks, drained each frame by the audio engine.
     pub sound_events: Vec<ld_audio::SoundEvent>,
+    /// Modified blocks tracked by block name for Phase 9 persistence.
+    pub block_edits: std::collections::HashMap<ld_core::coords::BlockPos, String>,
+    /// Saved block edits waiting for their chunk column to finish generating.
+    pending_saved_blocks: Vec<(ld_core::coords::BlockPos, ld_world::BlockId)>,
 }
 
 impl Game {
@@ -205,6 +209,105 @@ impl Game {
             pending_summons: Vec::new(),
             season_override: None,
             sound_events: Vec::new(),
+            block_edits: std::collections::HashMap::new(),
+            pending_saved_blocks: Vec::new(),
+        }
+    }
+
+    /// Captures the full Phase 9 [`ld_save::WorldSave`] snapshot for disk persistence.
+    pub fn to_save(&self) -> ld_save::WorldSave {
+        let mut inventory = Vec::new();
+        for (slot, stack) in self.inventory.slots.iter().enumerate() {
+            if let Some(s) = stack {
+                inventory.push(ld_save::SavedStack {
+                    slot,
+                    item: self.items.get(s.item).name.clone(),
+                    count: s.count,
+                    damage: s.damage,
+                });
+            }
+        }
+        for (i, stack) in self.inventory.armor.iter().enumerate() {
+            if let Some(s) = stack {
+                inventory.push(ld_save::SavedStack {
+                    slot: ld_game::inventory::SLOTS + i,
+                    item: self.items.get(s.item).name.clone(),
+                    count: s.count,
+                    damage: s.damage,
+                });
+            }
+        }
+        ld_save::WorldSave {
+            meta: ld_save::WorldMeta {
+                format_version: ld_save::FORMAT_VERSION,
+                seed: self.world.seed,
+                time_ticks: self.time.ticks,
+                season_override: self.season_override.map(|s| s.display_name().to_string()),
+                raining: self.weather.raining,
+                thundering: self.weather.thundering,
+            },
+            player: ld_save::PlayerSave {
+                pos: [self.player.pos.x, self.player.pos.y, self.player.pos.z],
+                yaw: self.yaw,
+                pitch: self.pitch,
+                flying: self.player.flying,
+                creative: self.mode == GameMode::Creative,
+                health: self.stats.health,
+                food: self.stats.food,
+                saturation: self.stats.saturation,
+                air: self.stats.air,
+                selected_slot: self.inventory.selected,
+                inventory,
+                journal: self.journal.clone(),
+            },
+            block_edits: self.block_edits.clone(),
+            hollow_placed: self.mobs.placed.iter().copied().collect(),
+        }
+    }
+
+    /// Restores player state, world time, season, weather, inventory, journal,
+    /// and modified blocks from a Phase 9 [`ld_save::WorldSave`].
+    pub fn apply_save(&mut self, save: &ld_save::WorldSave) {
+        self.time.ticks = save.meta.time_ticks;
+        self.season_override = save.meta.season_override.as_deref().and_then(ld_game::season::Season::parse);
+        self.weather.raining = save.meta.raining;
+        self.weather.thundering = save.meta.thundering;
+
+        self.player.pos = DVec3::new(save.player.pos[0], save.player.pos[1], save.player.pos[2]);
+        self.prev_pos = self.player.pos;
+        self.yaw = save.player.yaw;
+        self.pitch = save.player.pitch;
+        self.player.flying = save.player.flying;
+        self.mode = if save.player.creative { GameMode::Creative } else { GameMode::Survival };
+        self.placed = true;
+        self.stats.health = save.player.health;
+        self.stats.food = save.player.food;
+        self.stats.saturation = save.player.saturation;
+        self.stats.air = save.player.air;
+        self.inventory.selected = save.player.selected_slot.min(8);
+        self.inventory.slots.fill(None);
+        self.inventory.armor.fill(None);
+        for st in &save.player.inventory {
+            if let Some(id) = self.items.id(&st.item) {
+                let mut stack = ld_game::ItemStack::new(id, st.count);
+                stack.damage = st.damage;
+                if st.slot < self.inventory.slots.len() {
+                    self.inventory.slots[st.slot] = Some(stack);
+                } else if st.slot < ld_game::inventory::SLOTS + 4 {
+                    self.inventory.armor[st.slot - ld_game::inventory::SLOTS] = Some(stack);
+                }
+            }
+        }
+        self.journal = save.player.journal.clone();
+        self.block_edits = save.block_edits.clone();
+        self.pending_saved_blocks.clear();
+        for (&pos, name) in &save.block_edits {
+            if let Some(id) = self.world.registry.id(name) {
+                self.pending_saved_blocks.push((pos, id));
+            }
+        }
+        for &pos in &save.hollow_placed {
+            self.mobs.placed.insert(pos);
         }
     }
 
@@ -234,6 +337,17 @@ impl Game {
         }
         if !self.placed {
             self.place_safely();
+        }
+        if !self.pending_saved_blocks.is_empty() {
+            let world = &mut self.world;
+            self.pending_saved_blocks.retain(|&(pos, id)| {
+                if world.is_loaded(pos.chunk()) {
+                    world.set_block(pos, id);
+                    false
+                } else {
+                    true
+                }
+            });
         }
 
         // Double-tap jump toggles flight in Creative (Minecraft behaviour).
@@ -321,6 +435,8 @@ impl Game {
 
     /// Sets a block in the world and schedules fluid/gravity neighbour updates.
     pub fn set_world_block(&mut self, pos: ld_core::coords::BlockPos, block: ld_world::BlockId) {
+        let name = self.world.registry.get(block).name.clone();
+        self.block_edits.insert(pos, name);
         self.world.set_block(pos, block);
         self.sim.notify_block_changed(pos, &self.world, self.tick);
     }

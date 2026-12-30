@@ -1,6 +1,6 @@
 //! Loredrop Xbox Series S game loop, DX12 `Renderer` orchestration, and TV-scaled `egui` UI.
 
-use crate::console_ui::{self, PerfMode};
+use crate::console_ui::{self, PauseTab, PerfMode};
 use crate::gamepad::{GamepadDriver, poll_primary_gamepad};
 use ld_config::{Backend, Settings};
 use ld_input::{Action, InputState};
@@ -8,6 +8,7 @@ use ld_render::{Camera, FrameParams, Renderer, UiFrame};
 use loredrop::bootstrap::{Loaded, UNDERWATER, load_game};
 use loredrop::frame_stats::FrameStats;
 use loredrop::game::{Game, GameMode, TICKS_PER_SECOND};
+use loredrop::hud_mods::{self, HudMods};
 use loredrop::overlay::{self, OverlayData};
 use loredrop::{hud, icons, mobs, screens, settings_file, weather};
 use std::path::PathBuf;
@@ -27,6 +28,8 @@ pub fn tv_pixels_per_point(height_px: u32, user_scale: f32) -> f32 {
 pub struct XboxApp {
     settings: Settings,
     settings_path: PathBuf,
+    save_dir: PathBuf,
+    pack_count: usize,
     input: InputState,
     gamepad: GamepadDriver,
     game: Game,
@@ -53,6 +56,8 @@ pub struct XboxApp {
     menu: screens::MenuState,
     pending_close: bool,
     pause_open: bool,
+    pause_tab: PauseTab,
+    hud_mods: HudMods,
     perf_mode: PerfMode,
     safe_area_pct: f32,
     show_prompts: bool,
@@ -73,6 +78,11 @@ impl XboxApp {
             + 'static,
     {
         let settings_path = local_folder.join("settings.toml");
+        let save_dir = local_folder.join("saves").join("default");
+        let packs_dir = local_folder.join("resourcepacks");
+        let _ = std::fs::create_dir_all(&packs_dir);
+        let pack_count = ld_assets::discover_resource_packs(&packs_dir).len();
+
         let mut settings = settings_file::load_or_create(&settings_path);
         // Xbox Series S only supports DirectX 12; default to 120 FPS (AutoNoVsync + 120 Hz pacer)
         // when the user hasn't explicitly configured another limit.
@@ -82,6 +92,16 @@ impl XboxApp {
             settings.graphics.fps_limit = 120;
         }
         let perf_mode = PerfMode::from_settings(settings.graphics.vsync, settings.graphics.fps_limit);
+
+        // Phase 9: Check if a saved world exists in LocalFolder\saves\default\ and reuse its seed.
+        let existing_save = match ld_save::load_world(&save_dir) {
+            Ok(s) => s,
+            Err(e) => {
+                log::warn!("Could not load saved world from {}: {e}", save_dir.display());
+                None
+            }
+        };
+        let saved_seed = existing_save.as_ref().map(|s| s.meta.seed);
 
         let Loaded {
             world,
@@ -95,7 +115,7 @@ impl XboxApp {
             looks,
             crack_layers,
             layers,
-        } = load_game(&settings, None)?;
+        } = load_game(&settings, saved_seed)?;
 
         let mut renderer = Renderer::new(window, size, Backend::Dx12, settings.graphics.vsync)?;
         renderer.set_block_textures(textures.size, &textures.layers, settings.graphics.mipmap_levels);
@@ -119,6 +139,10 @@ impl XboxApp {
             ld_config::GameModeSetting::Survival => GameMode::Survival,
             ld_config::GameModeSetting::Creative => GameMode::Creative,
         });
+        if let Some(save) = &existing_save {
+            game.apply_save(save);
+            log::info!("Restored saved Xbox world from {}", save_dir.display());
+        }
 
         let now = Instant::now();
         log::info!(
@@ -133,6 +157,8 @@ impl XboxApp {
             show_debug: settings.interface.show_debug_overlay,
             settings,
             settings_path,
+            save_dir,
+            pack_count,
             input: InputState::new(),
             gamepad: GamepadDriver::new(),
             game,
@@ -158,6 +184,8 @@ impl XboxApp {
             menu: screens::MenuState::default(),
             pending_close: false,
             pause_open: false,
+            pause_tab: PauseTab::Settings,
+            hud_mods: HudMods::default(),
             perf_mode,
             safe_area_pct: 4.0,
             show_prompts: true,
@@ -172,10 +200,14 @@ impl XboxApp {
         }
     }
 
-    /// Persists settings cleanly when UWP sends `Suspending`.
+    /// Persists settings AND the Phase 9 world save cleanly when UWP sends `Suspending`.
     pub fn on_suspend(&self) {
-        log::info!("UWP Suspending: flushing settings to {}", self.settings_path.display());
+        log::info!("UWP Suspending: flushing settings & world save");
         settings_file::save(&self.settings_path, &self.settings);
+        let save = self.game.to_save();
+        if let Err(e) = ld_save::save_world(&self.save_dir, &save) {
+            log::warn!("Could not save world to {}: {e}", self.save_dir.display());
+        }
     }
 
     fn open_screen(&mut self, screen: screens::Screen) {
@@ -423,11 +455,17 @@ impl XboxApp {
             render_distance: self.settings.graphics.render_distance,
             menu_open: self.screen != screens::Screen::None || self.pause_open,
         };
-        let fps_now = self.stats.summary().fps;
+        let stats_summary = self.stats.summary();
+        let fps_now = stats_summary.fps;
+        let avg_ms_now = stats_summary.avg_ms;
+        let tps_now = stats_summary.tps;
         let show_debug_flag = self.show_debug;
         let creative = self.game.mode == GameMode::Creative;
         let is_menu_open = self.screen != screens::Screen::None || self.pause_open;
         let pause_open = self.pause_open;
+        let mut pause_tab = self.pause_tab;
+        let mut hud_mods_edit = self.hud_mods.clone();
+        let pack_count = self.pack_count;
         let perf_mode = self.perf_mode;
         let safe_inset_pts = screen_pts.y * (self.safe_area_pct / 100.0);
         let hud_bottom_inset = safe_inset_pts + if self.show_prompts { 18.0 } else { 0.0 };
@@ -458,6 +496,18 @@ impl XboxApp {
         self.egui_ctx.set_pixels_per_point(ppp);
         let out = self.egui_ctx.run_ui(raw, |ui| {
             overlay::draw(ui.ctx(), show_debug_flag, &overlay_data);
+            hud_mods::draw_hud_mods(
+                ui.ctx(),
+                &hud_mods_edit,
+                overlay_data.game,
+                icon_tex,
+                items,
+                fps_now,
+                avg_ms_now,
+                tps_now,
+                safe_inset_pts,
+                show_debug_flag,
+            );
             hud::draw_hotbar_with_inset(ui.ctx(), inv_ref, icon_tex, items, hud_bottom_inset);
             if let Some(b) = &bars {
                 hud::draw_bars_with_inset(ui.ctx(), stat_icons, b, hud_bottom_inset);
@@ -468,7 +518,9 @@ impl XboxApp {
             if pause_open {
                 pause_res = console_ui::draw_pause_menu(
                     ui.ctx(),
+                    &mut pause_tab,
                     &mut settings_copy,
+                    &mut hud_mods_edit,
                     game_mode,
                     perf_mode,
                     &mut season_override_edit,
@@ -476,6 +528,7 @@ impl XboxApp {
                     &mut show_debug_edit,
                     &mut show_prompts_edit,
                     fps_now,
+                    pack_count,
                 );
             } else {
                 let mut m = screens::MenuCtx {
@@ -513,6 +566,8 @@ impl XboxApp {
         }
         self.game.inventory = inv;
         self.settings = settings_copy;
+        self.pause_tab = pause_tab;
+        self.hud_mods = hud_mods_edit;
         self.game.season_override = season_override_edit;
         self.safe_area_pct = safe_area_pct;
         self.show_debug = show_debug_edit;
@@ -529,7 +584,7 @@ impl XboxApp {
                 self.game.player.flying = false;
             }
         }
-        if pause_res.save_settings {
+        if pause_res.save_settings || pause_res.save_world {
             self.on_suspend();
         }
         if pause_res.resume {
@@ -570,7 +625,7 @@ impl XboxApp {
                 position: eye,
                 yaw_deg: self.game.yaw,
                 pitch_deg: self.game.pitch,
-                fov_deg: self.settings.graphics.fov,
+                fov_deg: if self.hud_mods.zoom { 30.0 } else { self.settings.graphics.fov },
             },
             sky_color: if underwater { UNDERWATER } else { fog_color },
             fog: if underwater { Some((2.0, 28.0)) } else { None }.or(self.settings.graphics.fog.then(
@@ -593,7 +648,11 @@ impl XboxApp {
                 lightning: sky.lightning,
             }),
             daylight: sky.daylight,
-            brightness: self.settings.graphics.brightness as f32 / 100.0,
+            brightness: if self.hud_mods.fullbright {
+                2.0
+            } else {
+                self.settings.graphics.brightness as f32 / 100.0
+            },
         };
 
         self.entity_vertices.clear();

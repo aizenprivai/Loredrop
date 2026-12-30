@@ -1497,6 +1497,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ld_save"
+version = "0.1.0"
+dependencies = [
+ "ld_core",
+ "log",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "ld_world"
 version = "0.1.0"
 dependencies = [
@@ -1617,6 +1627,7 @@ dependencies = [
  "ld_mesh",
  "ld_physics",
  "ld_render",
+ "ld_save",
  "ld_world",
  "ld_worldgen",
  "log",
@@ -1637,6 +1648,7 @@ dependencies = [
  "ld_game",
  "ld_input",
  "ld_render",
+ "ld_save",
  "ld_world",
  "log",
  "loredrop",
