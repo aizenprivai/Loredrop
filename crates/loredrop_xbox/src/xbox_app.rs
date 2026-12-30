@@ -1,17 +1,22 @@
-//! Loredrop Xbox Series S game loop, DX12 `Renderer` orchestration, and TV-scaled `egui` UI.
+//! Loredrop Xbox Series S game loop, DX12 `Renderer`, Minecraft-style Main Menu,
+//! Modrinth Resource Pack Stacker, Skin Viewer + F5 3rd-Person Camera, and 120 FPS pacer.
 
-use crate::console_ui::{self, PauseTab, PerfMode};
+use crate::console_ui::PerfMode;
 use crate::gamepad::{GamepadDriver, poll_primary_gamepad};
+use crate::main_menu::{MainMenuState, MenuPage};
+use crate::modrinth::{self, ModrinthPack};
+use crate::player_model::{self, CameraView};
 use ld_config::{Backend, Settings};
 use ld_input::{Action, InputState};
 use ld_render::{Camera, FrameParams, Renderer, UiFrame};
-use loredrop::bootstrap::{Loaded, UNDERWATER, load_game};
+use loredrop::bootstrap::{Loaded, UNDERWATER, all_texture_names, load_game};
 use loredrop::frame_stats::FrameStats;
 use loredrop::game::{Game, GameMode, TICKS_PER_SECOND};
 use loredrop::hud_mods::{self, HudMods};
 use loredrop::overlay::{self, OverlayData};
 use loredrop::{hud, icons, mobs, screens, settings_file, weather};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const TICK: f64 = 1.0 / TICKS_PER_SECOND;
@@ -24,12 +29,19 @@ pub fn tv_pixels_per_point(height_px: u32, user_scale: f32) -> f32 {
     (base * user_scale.clamp(0.75, 2.0)).clamp(1.0, 4.0)
 }
 
+/// Async result delivered from a background Modrinth search or download thread.
+enum ModrinthJobResult {
+    Search(Result<Vec<ModrinthPack>, String>),
+    Download(Result<PathBuf, String>),
+}
+
 /// Self-contained Xbox Series S Loredrop runtime driven by the UWP `CoreWindow` loop.
 pub struct XboxApp {
     settings: Settings,
     settings_path: PathBuf,
+    saves_root: PathBuf,
     save_dir: PathBuf,
-    pack_count: usize,
+    packs_dir: PathBuf,
     input: InputState,
     gamepad: GamepadDriver,
     game: Game,
@@ -55,12 +67,26 @@ pub struct XboxApp {
     screen: screens::Screen,
     menu: screens::MenuState,
     pending_close: bool,
-    pause_open: bool,
-    pause_tab: PauseTab,
+    /// True while showing the Minecraft-style Main Menu / Pause overlay.
+    menu_active: bool,
+    /// True once the player has entered a world (so Title shows "Back to Game").
+    has_entered_world: bool,
+    main_menu: MainMenuState,
     hud_mods: HudMods,
     perf_mode: PerfMode,
     safe_area_pct: f32,
     show_prompts: bool,
+    camera_view: CameraView,
+    walk_phase: f32,
+    skin_preview_tex: Option<egui::TextureHandle>,
+    modrinth_inbox: Arc<Mutex<Option<ModrinthJobResult>>>,
+}
+
+fn load_skin_texture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
+    let img = image::open(path).ok()?.to_rgba8();
+    let ci =
+        egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    Some(ctx.load_texture("player_skin_preview", ci, egui::TextureOptions::NEAREST))
 }
 
 impl XboxApp {
@@ -78,14 +104,15 @@ impl XboxApp {
             + 'static,
     {
         let settings_path = local_folder.join("settings.toml");
-        let save_dir = local_folder.join("saves").join("default");
+        let saves_root = local_folder.join("saves");
+        let save_dir = saves_root.join("default");
         let packs_dir = local_folder.join("resourcepacks");
+        let skins_dir = local_folder.join("skins");
+        let _ = std::fs::create_dir_all(&saves_root);
         let _ = std::fs::create_dir_all(&packs_dir);
-        let pack_count = ld_assets::discover_resource_packs(&packs_dir).len();
+        let _ = std::fs::create_dir_all(&skins_dir);
 
         let mut settings = settings_file::load_or_create(&settings_path);
-        // Xbox Series S only supports DirectX 12; default to 120 FPS (AutoNoVsync + 120 Hz pacer)
-        // when the user hasn't explicitly configured another limit.
         settings.graphics.backend = Backend::Dx12;
         if settings.graphics.fps_limit == 0 && settings.graphics.vsync {
             settings.graphics.vsync = false;
@@ -93,14 +120,7 @@ impl XboxApp {
         }
         let perf_mode = PerfMode::from_settings(settings.graphics.vsync, settings.graphics.fps_limit);
 
-        // Phase 9: Check if a saved world exists in LocalFolder\saves\default\ and reuse its seed.
-        let existing_save = match ld_save::load_world(&save_dir) {
-            Ok(s) => s,
-            Err(e) => {
-                log::warn!("Could not load saved world from {}: {e}", save_dir.display());
-                None
-            }
-        };
+        let existing_save = ld_save::load_world(&save_dir).ok().flatten();
         let saved_seed = existing_save.as_ref().map(|s| s.meta.seed);
 
         let Loaded {
@@ -141,24 +161,44 @@ impl XboxApp {
         });
         if let Some(save) = &existing_save {
             game.apply_save(save);
-            log::info!("Restored saved Xbox world from {}", save_dir.display());
+        }
+
+        let available_packs = ld_assets::discover_all_packs(&packs_dir);
+        let selected_packs: Vec<PathBuf> = available_packs.iter().map(|p| p.path.clone()).collect();
+        let skins = ld_assets::discover_skins(&assets, &skins_dir);
+        let skin_preview_tex = skins.first().and_then(|(_, p)| load_skin_texture(&egui_ctx, p));
+        let worlds = ld_save::list_worlds(&saves_root);
+
+        let mut main_menu = MainMenuState {
+            worlds,
+            selected_world: None,
+            available_packs,
+            selected_packs,
+            skins,
+            ..Default::default()
+        };
+        if !main_menu.worlds.is_empty() {
+            main_menu.selected_world = Some(0);
         }
 
         let now = Instant::now();
         log::info!(
-            "XboxApp initialized: {}x{}, backend={}, adapter={}",
+            "XboxApp initialized: {}x{}, backend={}, adapter={}, skins={}, packs={}",
             size.0,
             size.1,
             renderer.info().backend,
-            renderer.info().adapter
+            renderer.info().adapter,
+            main_menu.skins.len(),
+            main_menu.available_packs.len()
         );
 
         Ok(Self {
             show_debug: settings.interface.show_debug_overlay,
             settings,
             settings_path,
+            saves_root,
             save_dir,
-            pack_count,
+            packs_dir,
             input: InputState::new(),
             gamepad: GamepadDriver::new(),
             game,
@@ -183,12 +223,17 @@ impl XboxApp {
             screen: screens::Screen::None,
             menu: screens::MenuState::default(),
             pending_close: false,
-            pause_open: false,
-            pause_tab: PauseTab::Settings,
+            menu_active: true, // Boot onto Minecraft-style Main Menu!
+            has_entered_world: false,
+            main_menu,
             hud_mods: HudMods::default(),
             perf_mode,
             safe_area_pct: 4.0,
             show_prompts: true,
+            camera_view: CameraView::FirstPerson,
+            walk_phase: 0.0,
+            skin_preview_tex,
+            modrinth_inbox: Arc::new(Mutex::new(None)),
         })
     }
 
@@ -196,18 +241,87 @@ impl XboxApp {
         if w > 0 && h > 0 && (w, h) != self.size {
             self.size = (w, h);
             self.renderer.resize(w, h);
-            log::info!("Xbox viewport resized to {w}x{h}");
         }
     }
 
-    /// Persists settings AND the Phase 9 world save cleanly when UWP sends `Suspending`.
+    /// Persists settings AND the Phase 9 world save cleanly on UWP `Suspending`.
     pub fn on_suspend(&self) {
         log::info!("UWP Suspending: flushing settings & world save");
         settings_file::save(&self.settings_path, &self.settings);
-        let save = self.game.to_save();
-        if let Err(e) = ld_save::save_world(&self.save_dir, &save) {
-            log::warn!("Could not save world to {}: {e}", self.save_dir.display());
+        if self.has_entered_world {
+            let save = self.game.to_save();
+            if let Err(e) = ld_save::save_world(&self.save_dir, &save) {
+                log::warn!("Could not save world to {}: {e}", self.save_dir.display());
+            }
         }
+    }
+
+    fn reload_world(&mut self, target_dir: PathBuf, seed_override: Option<u64>, creative: Option<bool>) {
+        // Save current world if we were playing one.
+        if self.has_entered_world {
+            let _ = ld_save::save_world(&self.save_dir, &self.game.to_save());
+        }
+        let existing = ld_save::load_world(&target_dir).ok().flatten();
+        let seed = existing.as_ref().map(|s| s.meta.seed).or(seed_override);
+        match load_game(&self.settings, seed) {
+            Ok(loaded) => {
+                let mut g = Game::new(loaded.world, loaded.items, loaded.recipes, loaded.drops, false);
+                g.lore = loaded.lore;
+                g.mobs = mobs::Mobs::new(loaded.mobs);
+                let start_creative = creative
+                    .unwrap_or(self.settings.gameplay.game_mode == ld_config::GameModeSetting::Creative);
+                g.set_start_mode(if start_creative { GameMode::Creative } else { GameMode::Survival });
+                if let Some(save) = &existing {
+                    g.apply_save(save);
+                } else {
+                    // Save initial world.toml immediately so it appears in the Worlds list.
+                    let _ = ld_save::save_world(&target_dir, &g.to_save());
+                }
+                self.game = g;
+                self.save_dir = target_dir;
+                self.world_ready_logged = false;
+                self.has_entered_world = true;
+                self.menu_active = false;
+                self.main_menu.page = MenuPage::Title;
+                self.main_menu.worlds = ld_save::list_worlds(&self.saves_root);
+                self.game.input_blocked = false;
+                self.input.release_all();
+                log::info!("Entered world {}", self.save_dir.display());
+            }
+            Err(e) => log::error!("Failed to load world {}: {e}", target_dir.display()),
+        }
+    }
+
+    /// Hot-reloads the entire texture array & item icons live from the selected pack stack!
+    fn hot_reload_resource_packs(&mut self) {
+        let Some(assets) = ld_assets::find_assets_dir() else {
+            return;
+        };
+        // In UI, selected_packs[0] is TOP (highest priority); ld_assets expects lowest->highest.
+        let mut stack = self.main_menu.selected_packs.clone();
+        stack.reverse();
+        let names = all_texture_names(&self.game.world.registry, &assets);
+        let tex = ld_assets::load_block_textures_with_packs(&assets, &stack, &names);
+        self.renderer.set_block_textures(tex.size, &tex.layers, self.settings.graphics.mipmap_levels);
+        let season = self.game.season();
+        let raw_icons = icons::render_all(
+            &self.game.items,
+            &self.game.world.registry,
+            &tex,
+            &assets,
+            [season.grass_tint, season.foliage_tint],
+        );
+        self.icon_textures = raw_icons
+            .iter()
+            .enumerate()
+            .map(|(i, px)| {
+                let img = egui::ColorImage::from_rgba_unmultiplied([icons::SIZE, icons::SIZE], px);
+                self.egui_ctx.load_texture(format!("icon_reloaded_{i}"), img, egui::TextureOptions::NEAREST)
+            })
+            .collect();
+        self.looks = loredrop::bootstrap::item_looks(&self.game.items, &self.game.world.registry, &tex);
+        self.layers = tex.names.iter().enumerate().map(|(i, n)| (n.clone(), i as u32)).collect();
+        log::info!("Hot-reloaded {} stacked resource pack(s) ({}px texture array)", stack.len(), tex.size);
     }
 
     fn open_screen(&mut self, screen: screens::Screen) {
@@ -221,8 +335,16 @@ impl XboxApp {
         screens::return_cursor(&mut self.menu, &mut self.game.inventory, &self.game.items, creative);
         screens::return_grid(&mut self.menu, &mut self.game.inventory, &self.game.items);
         self.screen = screens::Screen::None;
-        self.pause_open = false;
-        self.game.input_blocked = false;
+        if self.menu_active {
+            if self.main_menu.page != MenuPage::Title {
+                self.main_menu.page = MenuPage::Title;
+            } else if self.has_entered_world {
+                self.menu_active = false;
+                self.game.input_blocked = false;
+            }
+        } else {
+            self.game.input_blocked = false;
+        }
         self.input.release_all();
     }
 
@@ -243,16 +365,10 @@ impl XboxApp {
             }
         }
         self.renderer.set_vsync(self.settings.graphics.vsync);
-        log::info!(
-            "Xbox performance mode set to {} (vsync={}, fps_limit={})",
-            mode.label(),
-            self.settings.graphics.vsync,
-            self.settings.graphics.fps_limit
-        );
     }
 
-    /// Runs one frame: polls Xbox controller, steps 20 TPS simulation, streams
-    /// chunks, draws TV-scaled `egui` UI, and presents via DX12.
+    /// Runs one frame: polls Xbox controller, drains Modrinth background tasks,
+    /// steps 20 TPS simulation, draws Main Menu or HUD + 3D world, and presents via DX12.
     pub fn frame(&mut self) -> Result<(), ld_render::RenderError> {
         // Software frame pacer for 120 FPS mode when VSync is off.
         if !self.settings.graphics.vsync && self.settings.graphics.fps_limit > 0 {
@@ -269,6 +385,36 @@ impl XboxApp {
             }
         }
 
+        // Poll completed background Modrinth search/download jobs
+        if let Ok(mut slot) = self.modrinth_inbox.lock()
+            && let Some(job) = slot.take()
+        {
+            self.main_menu.modrinth_busy = false;
+            match job {
+                ModrinthJobResult::Search(Ok(hits)) => {
+                    self.main_menu.modrinth_status =
+                        format!("Found {} texture packs on Modrinth.", hits.len());
+                    self.main_menu.modrinth_results = hits;
+                }
+                ModrinthJobResult::Search(Err(e)) => {
+                    self.main_menu.modrinth_status = format!("Modrinth search failed: {e}");
+                }
+                ModrinthJobResult::Download(Ok(path)) => {
+                    self.main_menu.available_packs = ld_assets::discover_all_packs(&self.packs_dir);
+                    if !self.main_menu.selected_packs.contains(&path) {
+                        self.main_menu.selected_packs.insert(0, path.clone());
+                    }
+                    self.main_menu.modrinth_status = format!(
+                        "Installed {}! Switch to 'Installed & Stack' and click Apply.",
+                        path.file_name().and_then(|s| s.to_str()).unwrap_or("pack.zip")
+                    );
+                }
+                ModrinthJobResult::Download(Err(e)) => {
+                    self.main_menu.modrinth_status = format!("Download failed: {e}");
+                }
+            }
+        }
+
         let now = Instant::now();
         let dt = now - self.last_frame;
         self.last_frame = now;
@@ -278,14 +424,21 @@ impl XboxApp {
         let screen_pts = egui::Vec2::new(self.size.0 as f32 / ppp, self.size.1 as f32 / ppp);
 
         // --- Xbox Gamepad ---
-        let menu_open = self.screen != screens::Screen::None || self.pause_open;
+        let menu_open = self.screen != screens::Screen::None || self.menu_active;
         let pad_snap = poll_primary_gamepad();
         let menu_pad =
             self.gamepad.update(pad_snap, dt.as_secs_f32().min(0.1), menu_open, screen_pts, &mut self.input);
         if menu_pad.pause_requested && self.screen == screens::Screen::None {
-            self.pause_open = true;
+            self.menu_active = true;
+            self.main_menu.page = MenuPage::Title;
+            self.main_menu.worlds = ld_save::list_worlds(&self.saves_root);
+            self.main_menu.available_packs = ld_assets::discover_all_packs(&self.packs_dir);
             self.game.input_blocked = true;
             self.input.release_all();
+        }
+        if menu_pad.camera_toggle_requested && !menu_open {
+            self.camera_view = self.camera_view.next();
+            log::info!("Camera view switched to {}", self.camera_view.label());
         }
         if menu_pad.close_requested && !matches!(self.screen, screens::Screen::Death { .. }) {
             self.close_screen();
@@ -305,7 +458,15 @@ impl XboxApp {
         }
         let alpha = self.accumulator / TICK;
 
-        // --- Audio (Phase 8 Part 7) ---
+        // Track player walking speed for 3rd-person arm/leg animation
+        let horiz_speed = glam::DVec2::new(self.game.player.vel.x, self.game.player.vel.z).length() as f32;
+        if horiz_speed > 0.01 {
+            self.walk_phase += dt.as_secs_f32() * horiz_speed * 22.0;
+        } else {
+            self.walk_phase *= 0.85;
+        }
+
+        // --- Audio ---
         self.audio.set_rain_level(self.game.weather.rain_level);
         for ev in self.game.sound_events.drain(..) {
             self.audio.play(ev);
@@ -314,28 +475,28 @@ impl XboxApp {
 
         // --- Per-frame look & toggles ---
         let (dx, dy) = self.input.take_mouse_delta();
-        if self.screen == screens::Screen::None && !self.pause_open {
+        if !menu_open {
             self.game.look(dx, dy, &self.settings);
         }
         if self.input.take_press(Action::ToggleDebugOverlay) {
             self.show_debug = !self.show_debug;
         }
         let dead_screen = matches!(self.screen, screens::Screen::Death { .. });
-        if self.input.take_press(Action::Inventory) && !dead_screen {
+        if self.input.take_press(Action::Inventory) && !dead_screen && !self.menu_active {
             if self.screen == screens::Screen::None {
                 self.open_screen(screens::Screen::Inventory);
             } else {
                 self.close_screen();
             }
         }
-        if self.input.take_press(Action::Journal) && !dead_screen {
+        if self.input.take_press(Action::Journal) && !dead_screen && !self.menu_active {
             if self.screen == screens::Screen::Journal {
                 self.close_screen();
             } else if self.screen == screens::Screen::None {
                 self.open_screen(screens::Screen::Journal);
             }
         }
-        if self.input.take_press(Action::SwitchGameMode) {
+        if self.input.take_press(Action::SwitchGameMode) && !self.menu_active {
             self.game.mode = match self.game.mode {
                 GameMode::Creative => GameMode::Survival,
                 GameMode::Survival => GameMode::Creative,
@@ -343,7 +504,6 @@ impl XboxApp {
             if self.game.mode == GameMode::Survival {
                 self.game.player.flying = false;
             }
-            log::info!("game mode: {:?}", self.game.mode);
         }
 
         if std::mem::take(&mut self.pending_close) {
@@ -360,7 +520,7 @@ impl XboxApp {
             self.open_screen(screens::Screen::Death { message });
         }
         if let Some(screen) = self.game.open_request.take()
-            && self.screen == screens::Screen::None
+            && !menu_open
         {
             self.open_screen(screen);
         }
@@ -383,7 +543,6 @@ impl XboxApp {
             );
         }
 
-        // Periodic performance telemetry every 10 seconds for hardware validation logs.
         if now.duration_since(self.last_perf_log).as_secs() >= 10 {
             self.last_perf_log = now;
             let s = self.stats.summary();
@@ -401,13 +560,13 @@ impl XboxApp {
             );
         }
 
-        // --- Synthesize egui RawInput for TV viewport + Xbox virtual cursor ---
+        // --- Synthesize egui RawInput ---
         let mut raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen_pts)),
             time: Some(self.started.elapsed().as_secs_f64()),
             ..Default::default()
         };
-        if self.screen != screens::Screen::None || self.pause_open {
+        if menu_open {
             raw.events.push(egui::Event::PointerMoved(menu_pad.cursor_pos));
             if menu_pad.primary_changed {
                 raw.events.push(egui::Event::PointerButton {
@@ -442,36 +601,24 @@ impl XboxApp {
             _ => None,
         };
         let mut furnace = furnace_pos.and_then(|p| self.game.furnaces.remove(&p));
+        let stats_summary = self.stats.summary();
         let overlay_data = OverlayData {
-            stats: self.stats.summary(),
+            stats: stats_summary,
             game: &self.game,
             gpu: self.renderer.info(),
             render: self.renderer.stats(),
             resolution: self.size,
             vsync: self.settings.graphics.vsync,
             fps_limit: self.settings.graphics.fps_limit,
-            mouse_captured: self.screen == screens::Screen::None && !self.pause_open,
+            mouse_captured: !menu_open,
             world: self.game.world.stats(center),
             render_distance: self.settings.graphics.render_distance,
-            menu_open: self.screen != screens::Screen::None || self.pause_open,
+            menu_open,
         };
-        let stats_summary = self.stats.summary();
-        let fps_now = stats_summary.fps;
-        let avg_ms_now = stats_summary.avg_ms;
-        let tps_now = stats_summary.tps;
-        let show_debug_flag = self.show_debug;
-        let creative = self.game.mode == GameMode::Creative;
-        let is_menu_open = self.screen != screens::Screen::None || self.pause_open;
-        let pause_open = self.pause_open;
-        let mut pause_tab = self.pause_tab;
-        let mut hud_mods_edit = self.hud_mods.clone();
-        let pack_count = self.pack_count;
-        let perf_mode = self.perf_mode;
         let safe_inset_pts = screen_pts.y * (self.safe_area_pct / 100.0);
         let hud_bottom_inset = safe_inset_pts + if self.show_prompts { 18.0 } else { 0.0 };
-        let strength = self.game.attack_strength();
-        let stat_icons = &self.stat_icons;
-        let bars = (!creative).then(|| hud::Bars {
+        let creative = self.game.mode == GameMode::Creative;
+        let bars = (!creative && !self.menu_active).then(|| hud::Bars {
             health: self.game.stats.health,
             food: self.game.stats.food,
             armor: self.game.armor_points(),
@@ -489,48 +636,39 @@ impl XboxApp {
         let mut safe_area_pct = self.safe_area_pct;
         let mut show_debug_edit = self.show_debug;
         let mut show_prompts_edit = self.show_prompts;
-        let game_mode = self.game.mode;
+        let mut hud_mods_edit = self.hud_mods.clone();
+        let mut camera_view_edit = self.camera_view;
+        let perf_mode = self.perf_mode;
+        let menu_active = self.menu_active;
+        let has_entered = self.has_entered_world;
+        let main_menu = &mut self.main_menu;
+        let skin_preview = self.skin_preview_tex.as_ref();
 
         let mut close_requested = false;
-        let mut pause_res = console_ui::PauseMenuResult::default();
+        let mut mm_act = crate::main_menu::MainMenuAction::default();
         self.egui_ctx.set_pixels_per_point(ppp);
         let out = self.egui_ctx.run_ui(raw, |ui| {
-            overlay::draw(ui.ctx(), show_debug_flag, &overlay_data);
-            hud_mods::draw_hud_mods(
-                ui.ctx(),
-                &hud_mods_edit,
-                overlay_data.game,
-                icon_tex,
-                items,
-                fps_now,
-                avg_ms_now,
-                tps_now,
-                safe_inset_pts,
-                show_debug_flag,
-            );
-            hud::draw_hotbar_with_inset(ui.ctx(), inv_ref, icon_tex, items, hud_bottom_inset);
-            if let Some(b) = &bars {
-                hud::draw_bars_with_inset(ui.ctx(), stat_icons, b, hud_bottom_inset);
-            }
-            if !is_menu_open {
-                hud::draw_attack_indicator(ui.ctx(), strength);
-            }
-            if pause_open {
-                pause_res = console_ui::draw_pause_menu(
+            if !menu_active {
+                overlay::draw(ui.ctx(), show_debug_edit, &overlay_data);
+                hud_mods::draw_hud_mods(
                     ui.ctx(),
-                    &mut pause_tab,
-                    &mut settings_copy,
-                    &mut hud_mods_edit,
-                    game_mode,
-                    perf_mode,
-                    &mut season_override_edit,
-                    &mut safe_area_pct,
-                    &mut show_debug_edit,
-                    &mut show_prompts_edit,
-                    fps_now,
-                    pack_count,
+                    &hud_mods_edit,
+                    overlay_data.game,
+                    icon_tex,
+                    items,
+                    stats_summary.fps,
+                    stats_summary.avg_ms,
+                    stats_summary.tps,
+                    safe_inset_pts,
+                    show_debug_edit,
                 );
-            } else {
+                hud::draw_hotbar_with_inset(ui.ctx(), inv_ref, icon_tex, items, hud_bottom_inset);
+                if let Some(b) = &bars {
+                    hud::draw_bars_with_inset(ui.ctx(), &self.stat_icons, b, hud_bottom_inset);
+                }
+                if !menu_open {
+                    hud::draw_attack_indicator(ui.ctx(), self.game.attack_strength());
+                }
                 let mut m = screens::MenuCtx {
                     inventory: inv_ref,
                     items,
@@ -543,12 +681,27 @@ impl XboxApp {
                     journal,
                 };
                 close_requested = screens::draw(ui.ctx(), screen, &mut m);
+            } else {
+                mm_act = crate::main_menu::draw_main_menu(
+                    ui.ctx(),
+                    main_menu,
+                    has_entered,
+                    &mut settings_copy,
+                    &mut hud_mods_edit,
+                    perf_mode,
+                    &mut season_override_edit,
+                    &mut camera_view_edit,
+                    &mut safe_area_pct,
+                    &mut show_debug_edit,
+                    &mut show_prompts_edit,
+                    skin_preview,
+                    stats_summary.fps,
+                );
             }
             if show_prompts_edit {
-                console_ui::draw_controller_prompts(ui.ctx(), is_menu_open, safe_inset_pts);
+                crate::console_ui::draw_controller_prompts(ui.ctx(), menu_open, safe_inset_pts);
             }
-            if is_menu_open {
-                // Render a high-contrast Xbox virtual cursor ring on top of open menus.
+            if menu_open {
                 let painter = ui
                     .ctx()
                     .layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("xbox_cursor")));
@@ -566,31 +719,70 @@ impl XboxApp {
         }
         self.game.inventory = inv;
         self.settings = settings_copy;
-        self.pause_tab = pause_tab;
         self.hud_mods = hud_mods_edit;
+        self.camera_view = camera_view_edit;
         self.game.season_override = season_override_edit;
         self.safe_area_pct = safe_area_pct;
         self.show_debug = show_debug_edit;
         self.show_prompts = show_prompts_edit;
-        if let Some(new_perf) = pause_res.perf_mode_changed {
+        self.pending_close |= close_requested;
+
+        // Handle Main Menu actions
+        if let Some(new_perf) = mm_act.perf_mode_changed {
             self.apply_perf_mode(new_perf);
         }
-        if pause_res.toggle_mode {
-            self.game.mode = match self.game.mode {
-                GameMode::Creative => GameMode::Survival,
-                GameMode::Survival => GameMode::Creative,
-            };
-            if self.game.mode == GameMode::Survival {
-                self.game.player.flying = false;
-            }
-        }
-        if pause_res.save_settings || pause_res.save_world {
+        if mm_act.save_settings {
             self.on_suspend();
         }
-        if pause_res.resume {
-            self.close_screen();
+        if mm_act.return_to_game {
+            self.menu_active = false;
+            self.game.input_blocked = false;
+            self.input.release_all();
         }
-        self.pending_close |= close_requested;
+        if let Some(dir) = mm_act.play_world {
+            self.reload_world(dir, None, None);
+        }
+        if let Some((name, seed, creative_start)) = mm_act.create_world {
+            let id = ld_save::sanitize_world_id(&name);
+            let dir = self.saves_root.join(id);
+            self.reload_world(dir, seed, Some(creative_start));
+        }
+        if let Some(dir) = mm_act.delete_world {
+            let _ = ld_save::delete_world(&dir);
+            self.main_menu.worlds = ld_save::list_worlds(&self.saves_root);
+            self.main_menu.selected_world = None;
+        }
+        if mm_act.apply_resource_packs {
+            self.hot_reload_resource_packs();
+        }
+        if mm_act.skin_changed
+            && let Some((_, p)) = self.main_menu.skins.get(self.main_menu.selected_skin)
+        {
+            self.skin_preview_tex = load_skin_texture(&self.egui_ctx, p);
+        }
+        if let Some(query) = mm_act.modrinth_search {
+            self.main_menu.modrinth_busy = true;
+            self.main_menu.modrinth_status = "Searching Modrinth...".into();
+            let inbox = Arc::clone(&self.modrinth_inbox);
+            std::thread::spawn(move || {
+                let res = modrinth::search_resource_packs(&query);
+                if let Ok(mut s) = inbox.lock() {
+                    *s = Some(ModrinthJobResult::Search(res));
+                }
+            });
+        }
+        if let Some((pid, slug)) = mm_act.modrinth_download {
+            self.main_menu.modrinth_busy = true;
+            self.main_menu.modrinth_status = format!("Downloading {slug}.zip from Modrinth...");
+            let inbox = Arc::clone(&self.modrinth_inbox);
+            let dest = self.packs_dir.clone();
+            std::thread::spawn(move || {
+                let res = modrinth::download_resource_pack(&pid, &slug, &dest);
+                if let Ok(mut s) = inbox.lock() {
+                    *s = Some(ModrinthJobResult::Download(res));
+                }
+            });
+        }
 
         let ui_frame = UiFrame {
             primitives: self.egui_ctx.tessellate(out.shapes, out.pixels_per_point),
@@ -598,8 +790,21 @@ impl XboxApp {
             pixels_per_point: out.pixels_per_point,
         };
 
-        // --- 3D World Render ---
-        let eye = self.game.eye_position(alpha);
+        // --- 3D World Render (with slow panorama orbit on Title Screen + F5 3rd-person camera!) ---
+        let raw_eye = self.game.eye_position(alpha);
+        let time = self.started.elapsed().as_secs_f32();
+        let (eye, cam_yaw, cam_pitch) = if self.menu_active && !self.has_entered_world {
+            (raw_eye + glam::DVec3::new(0.0, 4.0, 0.0), (time * 6.0).rem_euclid(360.0), 12.0)
+        } else {
+            player_model::resolve_camera(
+                raw_eye,
+                self.game.yaw,
+                self.game.pitch,
+                self.camera_view,
+                &self.game.world,
+            )
+        };
+
         let underwater = self
             .game
             .world
@@ -623,8 +828,8 @@ impl XboxApp {
         let params = FrameParams {
             camera: Camera {
                 position: eye,
-                yaw_deg: self.game.yaw,
-                pitch_deg: self.game.pitch,
+                yaw_deg: cam_yaw,
+                pitch_deg: cam_pitch,
                 fov_deg: if self.hud_mods.zoom { 30.0 } else { self.settings.graphics.fov },
             },
             sky_color: if underwater { UNDERWATER } else { fog_color },
@@ -656,7 +861,6 @@ impl XboxApp {
         };
 
         self.entity_vertices.clear();
-        let time = self.started.elapsed().as_secs_f32();
         let world = &self.game.world;
         let light_of = |p: glam::DVec3| {
             let (s, b) = world.light_at(ld_core::coords::BlockPos::new(
@@ -666,6 +870,31 @@ impl XboxApp {
             ));
             ld_world::light::pack(s, b)
         };
+        // Render player character in 3rd-person camera modes with their selected 64x64 skin!
+        if self.camera_view != CameraView::FirstPerson && self.has_entered_world {
+            let skin_name = self
+                .main_menu
+                .skins
+                .get(self.main_menu.selected_skin)
+                .map(|(n, _)| n.as_str())
+                .unwrap_or("explorer");
+            let skin_layer = self
+                .layers
+                .get(&format!("skin/{skin_name}"))
+                .or_else(|| self.layers.get("skin/explorer"))
+                .copied()
+                .unwrap_or(0);
+            player_model::emit_player_model(
+                self.game.player.pos,
+                eye,
+                self.game.yaw,
+                self.game.pitch,
+                self.walk_phase,
+                skin_layer,
+                light_of(raw_eye),
+                &mut self.entity_vertices,
+            );
+        }
         self.game.entities.build_vertices(eye, time, &self.looks, &light_of, &mut self.entity_vertices);
         let layers = &self.layers;
         let layer_of = |name: &str| layers.get(&format!("entity/{name}")).copied().unwrap_or(0);
@@ -708,10 +937,14 @@ impl XboxApp {
             );
         }
         self.renderer.set_particles(&self.particle_vertices);
-        self.renderer.set_outline(self.game.target.map(|h| {
-            let min = glam::DVec3::new(h.pos.x as f64, h.pos.y as f64, h.pos.z as f64);
-            (min, min + glam::DVec3::ONE)
-        }));
+        self.renderer.set_outline(if self.menu_active {
+            None
+        } else {
+            self.game.target.map(|h| {
+                let min = glam::DVec3::new(h.pos.x as f64, h.pos.y as f64, h.pos.z as f64);
+                (min, min + glam::DVec3::ONE)
+            })
+        });
 
         let _ = self.renderer.render(&params, Some(ui_frame), false)?;
         Ok(())

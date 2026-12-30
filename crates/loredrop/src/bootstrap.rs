@@ -118,6 +118,16 @@ pub fn all_texture_names(blocks: &ld_world::BlockRegistry, assets: &std::path::P
         items.sort();
         names.extend(items);
     }
+    if let Ok(dir) = std::fs::read_dir(assets.join("textures").join("skins")) {
+        let mut skins: Vec<String> = dir
+            .flatten()
+            .filter_map(|e| {
+                e.file_name().to_str().and_then(|n| n.strip_suffix(".png")).map(|n| format!("skin/{n}"))
+            })
+            .collect();
+        skins.sort();
+        names.extend(skins);
+    }
     names
 }
 

@@ -11,5 +11,6 @@ publish.workspace = true
 ld_world = { workspace = true }
 image = { workspace = true }
 log = { workspace = true }
+zip = { workspace = true }
 serde = { workspace = true }
 toml = { workspace = true }

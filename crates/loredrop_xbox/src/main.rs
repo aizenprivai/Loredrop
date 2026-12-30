@@ -8,6 +8,9 @@
 
 mod console_ui;
 mod gamepad;
+mod main_menu;
+mod modrinth;
+mod player_model;
 #[cfg(target_os = "windows")]
 mod uwp_window;
 mod xbox_app;

@@ -74,6 +74,8 @@ pub struct MenuGamepadOutput {
     pub close_requested: bool,
     /// True on the frame the Menu (Start) button is pressed while in-world.
     pub pause_requested: bool,
+    /// True on the frame the View (Back) button is pressed while in-world (cycles F5 3rd-person camera).
+    pub camera_toggle_requested: bool,
 }
 
 /// Tracks previous controller state to emit clean edge-triggered actions and
@@ -197,7 +199,7 @@ impl GamepadDriver {
             input.handle_input(b, "PadY", snap.y);
             input.handle_input(b, "PadX", snap.x);
             input.handle_input(b, "PadDpadLeft", snap.dpad_left);
-            input.handle_input(b, "PadDpadUp", snap.dpad_up || snap.view);
+            input.handle_input(b, "PadDpadUp", snap.dpad_up);
             input.handle_input(b, "PadDpadRight", snap.dpad_right);
             input.handle_input(b, "PadDpadDown", snap.dpad_down || snap.r3);
 
@@ -210,6 +212,9 @@ impl GamepadDriver {
             }
             if snap.menu && !self.prev.menu {
                 menu_out.pause_requested = true;
+            }
+            if snap.view && !self.prev.view {
+                menu_out.camera_toggle_requested = true;
             }
 
             // Smooth right-stick camera look.

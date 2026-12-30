@@ -53,9 +53,11 @@ rayon             = "1"   # Work-stealing thread pool for chunk jobs.
 crossbeam-channel = "0.5" # Lock-free channels between threads.
 
 # --- config / serialization ---
-serde     = { version = "1", features = ["derive"] }
-toml      = "1"       # Reads data files (block definitions, …) via serde.
-toml_edit = "0.25"    # Writes TOML while keeping comments (every setting is documented).
+serde      = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml       = "1"       # Reads data files (block definitions, …) via serde.
+toml_edit  = "0.25"    # Writes TOML while keeping comments (every setting is documented).
+zip        = { version = "2", default-features = false, features = ["deflate"] }
 
 # --- testing ---
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }

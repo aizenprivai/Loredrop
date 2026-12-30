@@ -18,8 +18,11 @@ ld_game = { workspace = true }
 ld_assets = { workspace = true }
 ld_audio = { workspace = true }
 ld_save = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 egui = { workspace = true }
 glam = { workspace = true }
+image = { workspace = true }
 raw-window-handle = { workspace = true }
 log = { workspace = true }
 
@@ -34,6 +37,8 @@ windows = { version = "0.62", features = [
     "Graphics_Display",
     "Storage",
     "Storage_Search",
+    "Storage_Streams",
     "UI_Core",
+    "Web_Http",
 ] }
 windows-core = "0.62"

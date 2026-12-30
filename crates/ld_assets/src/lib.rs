@@ -128,48 +128,63 @@ impl TextureSet {
 /// Name of the built-in placeholder texture, always layer 0.
 pub const MISSING: &str = "<missing>";
 
-/// Discovers unpacked Minecraft or Loredrop resource pack folders inside
-/// `packs_root` (sorted alphabetically; later packs override earlier ones).
-pub fn discover_resource_packs(packs_root: &Path) -> Vec<PathBuf> {
+/// Metadata for an available Minecraft or Loredrop resource pack (folder or `.zip`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResourcePackInfo {
+    /// Display name (folder name or `.zip` stem).
+    pub name: String,
+    /// Full path on disk (directory or `.zip` archive).
+    pub path: PathBuf,
+    pub is_zip: bool,
+}
+
+/// Discovers all Minecraft or Loredrop resource packs (both unpacked folders
+/// and `.zip` archives) inside `packs_root`.
+pub fn discover_all_packs(packs_root: &Path) -> Vec<ResourcePackInfo> {
     let Ok(dir) = std::fs::read_dir(packs_root) else {
         return Vec::new();
     };
-    let mut packs: Vec<PathBuf> = dir
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_dir()
-                && (p.join("assets").join("minecraft").join("textures").is_dir()
-                    || p.join("textures").is_dir())
-        })
-        .collect();
-    packs.sort();
+    let mut packs = Vec::new();
+    for entry in dir.flatten() {
+        let p = entry.path();
+        if p.is_dir()
+            && (p.join("assets").join("minecraft").join("textures").is_dir() || p.join("textures").is_dir())
+        {
+            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("pack").to_string();
+            packs.push(ResourcePackInfo { name, path: p, is_zip: false });
+        } else if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+            let name = p.file_stem().and_then(|n| n.to_str()).unwrap_or("pack").to_string();
+            packs.push(ResourcePackInfo { name, path: p, is_zip: true });
+        }
+    }
+    packs.sort_by(|a, b| a.name.cmp(&b.name));
     packs
 }
 
-/// Resolves a texture path across active resource packs (supporting both
-/// Minecraft Java `assets/minecraft/textures/...` and Loredrop `textures/...`
-/// layouts) before falling back to the built-in `assets/` directory.
-fn resolve_texture_path(assets: &Path, packs: &[PathBuf], name: &str) -> PathBuf {
-    let (sub, file) = if let Some(item) = name.strip_prefix("item/") {
-        ("item", format!("{item}.png"))
-    } else if let Some(skin) = name.strip_prefix("entity/") {
-        ("entity", format!("{skin}.png"))
-    } else {
-        ("block", format!("{name}.png"))
-    };
-    // Later packs have higher priority (Minecraft resource pack stacking order).
-    for pack in packs.iter().rev() {
-        let mc = pack.join("assets").join("minecraft").join("textures").join(sub).join(&file);
-        if mc.is_file() {
-            return mc;
-        }
-        let native = pack.join("textures").join(sub).join(&file);
-        if native.is_file() {
-            return native;
+/// Discovers resource pack paths inside `packs_root` (folders and `.zip` files).
+pub fn discover_resource_packs(packs_root: &Path) -> Vec<PathBuf> {
+    discover_all_packs(packs_root).into_iter().map(|p| p.path).collect()
+}
+
+/// Discovers built-in skins (`assets/textures/skins/*.png`) plus any custom
+/// 64×64 Minecraft skin PNGs dropped into `user_skins_dir`.
+pub fn discover_skins(assets: &Path, user_skins_dir: &Path) -> Vec<(String, PathBuf)> {
+    let mut out = Vec::new();
+    for dir in [assets.join("textures").join("skins"), user_skins_dir.to_path_buf()] {
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for e in rd.flatten() {
+                let p = e.path();
+                if p.is_file() && p.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("png")) {
+                    let name = p.file_stem().and_then(|s| s.to_str()).unwrap_or("skin").to_string();
+                    if !out.iter().any(|(n, _)| n == &name) {
+                        out.push((name, p));
+                    }
+                }
+            }
         }
     }
-    assets.join("textures").join(sub).join(&file)
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 /// Loads every named texture into one set (block textures, plus item
@@ -192,28 +207,112 @@ pub fn load_block_textures(assets: &Path, names: &[String]) -> TextureSet {
     load_block_textures_with_packs(assets, &packs, names)
 }
 
-/// Same as [`load_block_textures`], explicitly specifying resource pack overlay directories.
+/// Opens a texture from a `.zip` Minecraft/Loredrop resource pack, if present.
+fn read_from_zip(
+    archive: &mut zip::ZipArchive<std::fs::File>,
+    sub: &str,
+    file: &str,
+) -> Option<image::DynamicImage> {
+    use std::io::Read;
+    let candidates = [format!("assets/minecraft/textures/{sub}/{file}"), format!("textures/{sub}/{file}")];
+    for c in &candidates {
+        if let Ok(mut entry) = archive.by_name(c) {
+            let mut buf = Vec::new();
+            if entry.read_to_end(&mut buf).is_ok()
+                && let Ok(img) = image::load_from_memory(&buf)
+            {
+                return Some(img);
+            }
+        }
+    }
+    None
+}
+
+/// Same as [`load_block_textures`], explicitly specifying resource pack stack
+/// (`packs[0]` is lowest priority, `packs.last()` is highest priority — matching
+/// Minecraft's stack where the top selected pack overrides lower ones).
 pub fn load_block_textures_with_packs(assets: &Path, packs: &[PathBuf], names: &[String]) -> TextureSet {
+    enum PackSource {
+        Dir(PathBuf),
+        Zip(zip::ZipArchive<std::fs::File>),
+    }
+
+    let mut opened: Vec<PackSource> = Vec::new();
+    for p in packs {
+        if p.is_dir() {
+            opened.push(PackSource::Dir(p.clone()));
+        } else if p.is_file()
+            && let Ok(f) = std::fs::File::open(p)
+            && let Ok(z) = zip::ZipArchive::new(f)
+        {
+            opened.push(PackSource::Zip(z));
+        }
+    }
+
     let mut loaded: Vec<(String, Option<image::RgbaImage>)> = Vec::new();
     for name in names {
-        let path = resolve_texture_path(assets, packs, name);
-        let img = match image::open(&path) {
-            Ok(i) => {
-                let mut rgba = i.to_rgba8();
-                let w = rgba.width();
-                if rgba.height() > w {
-                    rgba = image::imageops::crop_imm(&rgba, 0, 0, w, w).to_image();
+        let (sub, file) = if let Some(item) = name.strip_prefix("item/") {
+            ("item", format!("{item}.png"))
+        } else if let Some(skin) = name.strip_prefix("entity/") {
+            ("entity", format!("{skin}.png"))
+        } else if let Some(pskin) = name.strip_prefix("skin/") {
+            ("skins", format!("{pskin}.png"))
+        } else {
+            ("block", format!("{name}.png"))
+        };
+
+        let mut found: Option<image::DynamicImage> = None;
+        for src in opened.iter_mut().rev() {
+            match src {
+                PackSource::Dir(dir) => {
+                    let mc = dir.join("assets").join("minecraft").join("textures").join(sub).join(&file);
+                    let native = dir.join("textures").join(sub).join(&file);
+                    if mc.is_file() {
+                        if let Ok(i) = image::open(&mc) {
+                            found = Some(i);
+                            break;
+                        }
+                    } else if native.is_file()
+                        && let Ok(i) = image::open(&native)
+                    {
+                        found = Some(i);
+                        break;
+                    }
                 }
-                Some(rgba)
+                PackSource::Zip(archive) => {
+                    if let Some(i) = read_from_zip(archive, sub, &file) {
+                        found = Some(i);
+                        break;
+                    }
+                }
             }
-            Err(e) => {
-                log::warn!(
-                    "texture '{name}' could not be loaded ({}: {e}); using the missing texture",
-                    path.display()
-                );
-                None
+        }
+
+        let dyn_img = match found {
+            Some(i) => Some(i),
+            None => {
+                let fallback = assets.join("textures").join(sub).join(&file);
+                match image::open(&fallback) {
+                    Ok(i) => Some(i),
+                    Err(e) => {
+                        log::warn!(
+                            "texture '{name}' could not be loaded ({}: {e}); using the missing texture",
+                            fallback.display()
+                        );
+                        None
+                    }
+                }
             }
         };
+
+        let img = dyn_img.map(|i| {
+            let mut rgba = i.to_rgba8();
+            let w = rgba.width();
+            if rgba.height() > w {
+                rgba = image::imageops::crop_imm(&rgba, 0, 0, w, w).to_image();
+            }
+            rgba
+        });
         loaded.push((name.clone(), img));
     }
     let size = loaded.iter().filter_map(|(_, i)| i.as_ref().map(|i| i.width())).max().unwrap_or(16).max(1);

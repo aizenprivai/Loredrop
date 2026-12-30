@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Upgrades Loredrop's default 16x16 block textures with handcrafted,
-hue-shifted pixel art (layered stone strata, beveled bricks, furrowed bark,
-clustered leaves, faceted ores, lush grass overhangs, crystalline water,
-glowing magma lava, and framed glass) while preserving the crisp 16x16 look.
+"""Handcrafted 16x16 pixel-art block textures for Loredrop.
+
+Uses explicit 16x16 pixel-art pattern matrices and crisp micro-contrast shading
+(no blurry value-noise blobs) for an authentic, iconic 16x16 voxel look.
 
 Usage: python tools/upgrade_16x16_textures.py
 """
 
-import math
 import os
 import random
 from PIL import Image
@@ -20,534 +19,588 @@ def clamp(v: float) -> int:
     return max(0, min(255, int(round(v))))
 
 
-def lerp_rgb(a, b, t: float):
-    return (
-        clamp(a[0] + (b[0] - a[0]) * t),
-        clamp(a[1] + (b[1] - a[1]) * t),
-        clamp(a[2] + (b[2] - a[2]) * t),
-    )
-
-
-def pick_palette(palette, v: float):
-    """Maps 0..1 smoothly to discrete palette steps for crisp pixel art."""
-    idx = max(0, min(len(palette) - 1, int(v * len(palette))))
-    return palette[idx]
-
-
-def tiled_value_noise(seed: int, scale_x: float = 4.0, scale_y: float = 4.0):
-    """Tileable 16x16 smooth value noise in 0..1 (no harsh single-pixel TV static)."""
-    rng = random.Random(seed)
-    gw = max(2, int(round(N / scale_x)))
-    gh = max(2, int(round(N / scale_y)))
-    grid = [[rng.random() for _ in range(gw)] for _ in range(gh)]
-
-    def sample(x: int, y: int) -> float:
-        fx = (x / N) * gw
-        fy = (y / N) * gh
-        x0 = int(math.floor(fx)) % gw
-        y0 = int(math.floor(fy)) % gh
-        x1 = (x0 + 1) % gw
-        y1 = (y0 + 1) % gh
-        tx = fx - math.floor(fx)
-        ty = fy - math.floor(fy)
-        tx = tx * tx * (3.0 - 2.0 * tx)
-        ty = ty * ty * (3.0 - 2.0 * ty)
-        a = grid[y0][x0] * (1 - tx) + grid[y0][x1] * tx
-        b = grid[y1][x0] * (1 - tx) + grid[y1][x1] * tx
-        return a * (1 - ty) + b * ty
-
-    return [[sample(x, y) for x in range(N)] for y in range(N)]
-
-
-def make_layered(seed: int, palette, sx=4.0, sy=3.0, fine=0.22):
-    """Cohesive stratified/organic 16x16 pixel art using a hue-shifted palette."""
-    coarse = tiled_value_noise(seed, sx, sy)
-    detail = tiled_value_noise(seed + 101, 2.0, 2.0)
-    rng = random.Random(seed + 202)
+def from_grid(rows, palette):
+    """Builds a crisp 16x16 RGBA Image from 16 strings of 16 palette keys."""
+    assert len(rows) == 16, f"expected 16 rows, got {len(rows)}"
     img = Image.new("RGBA", (N, N))
-    for y in range(N):
-        for x in range(N):
-            v = coarse[y][x] * (1.0 - fine) + detail[y][x] * fine + rng.uniform(-0.04, 0.04)
-            v = max(0.0, min(0.999, v))
-            img.putpixel((x, y), pick_palette(palette, v) + (255,))
+    for y, row in enumerate(rows):
+        assert len(row) == 16, f"row {y} has len {len(row)}"
+        for x, ch in enumerate(row):
+            col = palette[ch]
+            if len(col) == 3:
+                col = col + (255,)
+            img.putpixel((x, y), col)
     return img
 
 
-# --- Cohesive Hue-Shifted Palettes (cool deep shadows -> warm crisp highlights) ---
+# =============================================================================
+# 1. STONE, DEEPSLATE, COBBLESTONE, BRICKS (Explicit 16x16 Pixel-Art Matrices)
+# =============================================================================
 
-STONE_PAL = [
-    (96, 100, 108),
-    (112, 116, 122),
-    (126, 129, 134),
-    (138, 141, 144),
-    (150, 152, 154),
+STONE_GRID = [
+    "2223322112223222",
+    "2333221122333221",
+    "1222212223322112",
+    "1122333222211222",
+    "2223332211222233",
+    "2332221122233332",
+    "2211222233322211",
+    "1222332222112222",
+    "2233322112223322",
+    "3322112223332221",
+    "2212223322211222",
+    "1222333221122233",
+    "2233221122233222",
+    "2322112233322112",
+    "1122233222112222",
+    "2223322122223321",
 ]
 
-DEEPSLATE_PAL = [
-    (52, 54, 62),
-    (64, 66, 76),
-    (78, 80, 90),
-    (92, 94, 104),
-    (106, 108, 116),
+STONE_PAL = {
+    "0": (92, 92, 96),
+    "1": (110, 111, 114),
+    "2": (126, 127, 129),
+    "3": (142, 143, 145),
+    "4": (158, 159, 160),
+}
+
+DEEPSLATE_GRID = [
+    "1122211001122211",
+    "0112332110112321",
+    "0011221100011210",
+    "1122332211223321",
+    "2233221101122210",
+    "1122110011223211",
+    "0112221122332100",
+    "1223322112211011",
+    "1122110011222112",
+    "0011221122332210",
+    "1122332111221101",
+    "2233221001122211",
+    "1122110112233210",
+    "0112221122321100",
+    "1223322111221011",
+    "1122211001122110",
 ]
 
-DIRT_PAL = [
-    (94, 64, 46),
-    (112, 78, 54),
-    (128, 92, 64),
-    (142, 104, 74),
-    (156, 118, 86),
+DEEPSLATE_PAL = {
+    "0": (54, 55, 62),
+    "1": (68, 70, 78),
+    "2": (82, 84, 93),
+    "3": (98, 100, 109),
+}
+
+# Authentic interlocking cobblestone with dark mortar (0), shadow (1), mid (2), light (3), highlight (4)
+COBBLE_GRID = [
+    "0333200443320033",
+    "3432210332210343",
+    "3222110222110221",
+    "2111100011100110",
+    "0000033300033000",
+    "3320343220343320",
+    "2210322210322210",
+    "1100211100211100",
+    "0033000033000033",
+    "0343320343320342",
+    "0322210322210221",
+    "0211100111100110",
+    "0000003330000000",
+    "3332034322033320",
+    "2221032211022210",
+    "1110011110011100",
 ]
 
-SAND_PAL = [
-    (204, 186, 138),
-    (216, 200, 152),
-    (226, 212, 166),
-    (234, 222, 178),
-    (242, 232, 192),
+COBBLE_PAL = {
+    "0": (68, 69, 72),
+    "1": (98, 100, 104),
+    "2": (124, 126, 130),
+    "3": (146, 148, 152),
+    "4": (168, 170, 173),
+}
+
+DIRT_GRID = [
+    "2123212212322121",
+    "1222121322121222",
+    "2312222121223122",
+    "2122421222122213",
+    "1221222312212221",
+    "2232122122321232",
+    "3122213221222122",
+    "2212322122142212",
+    "1222122231221223",
+    "2321221222212321",
+    "2122312212322122",
+    "1242221321221221",
+    "2212122222123212",
+    "3221232112221223",
+    "2122212223122122",
+    "1231223121221321",
 ]
 
-GRAVEL_PAL = [
-    (88, 86, 90),
-    (108, 105, 106),
-    (128, 124, 122),
-    (146, 140, 136),
-    (166, 158, 150),
+DIRT_PAL = {
+    "1": (106, 74, 48),
+    "2": (128, 92, 62),
+    "3": (146, 108, 76),
+    "4": (152, 146, 138),  # crisp tiny stone pebble
+}
+
+GRASS_TOP_GRID = [
+    "2321233212322312",
+    "3213221323213223",
+    "2132312232132132",
+    "1322132312321321",
+    "2231321231232213",
+    "3123213223123122",
+    "2312322132212313",
+    "1232132321323122",
+    "2321321232132231",
+    "3123223123213123",
+    "2231232212322312",
+    "1322312321231231",
+    "2132132132312322",
+    "3213223213223123",
+    "2321312322132231",
+    "1232231231221322",
 ]
 
-GRANITE_PAL = [
-    (122, 82, 72),
-    (142, 98, 84),
-    (158, 112, 96),
-    (176, 132, 114),
-    (190, 154, 138),
-]
-
-DIORITE_PAL = [
-    (146, 148, 156),
-    (174, 176, 182),
-    (198, 200, 204),
-    (218, 220, 222),
-    (234, 235, 236),
-]
-
-ANDESITE_PAL = [
-    (102, 106, 110),
-    (118, 122, 126),
-    (132, 136, 138),
-    (146, 148, 150),
-    (160, 162, 164),
-]
-
-CLAY_PAL = [
-    (136, 144, 158),
-    (150, 158, 172),
-    (162, 170, 184),
-    (176, 184, 196),
-]
-
-SNOW_PAL = [
-    (218, 230, 242),
-    (232, 241, 250),
-    (242, 248, 255),
-    (250, 253, 255),
-]
-
-
-def stone():
-    return make_layered(11, STONE_PAL, sx=5.5, sy=2.5, fine=0.22)
-
-
-def deepslate():
-    return make_layered(12, DEEPSLATE_PAL, sx=6.0, sy=2.2, fine=0.25)
-
-
-def dirt():
-    img = make_layered(13, DIRT_PAL, sx=3.5, sy=3.5, fine=0.35)
-    # Add subtle pebble specks for tactile depth
-    rng = random.Random(133)
-    for _ in range(10):
-        px, py = rng.randrange(N), rng.randrange(N)
-        img.putpixel((px, py), (150, 138, 126, 255))
-        img.putpixel((px, (py + 1) % N), (84, 56, 40, 255))
-    return img
-
-
-def grass_block_top():
-    # Crisp greyscale lush blade texture (tinted by biome & season in shader!)
-    pal = [(134, 134, 134), (154, 154, 154), (174, 174, 174), (192, 192, 192), (210, 210, 210)]
-    return make_layered(14, pal, sx=3.0, sy=3.0, fine=0.38)
+GRASS_TOP_PAL = {
+    "1": (132, 132, 132),
+    "2": (162, 162, 162),
+    "3": (194, 194, 194),
+}
 
 
 def grass_block_side():
-    img = dirt()
-    overhang = [3, 4, 5, 4, 3, 4, 6, 5, 3, 4, 5, 4, 3, 5, 4, 3]
-    blade_pal = [
-        (72, 124, 46),
-        (92, 150, 56),
-        (110, 172, 66),
-        (132, 192, 80),
-    ]
-    rng = random.Random(15)
+    img = from_grid(DIRT_GRID, DIRT_PAL)
+    # Crisp uneven grass blades hanging over the dirt
+    overhang = [3, 4, 5, 3, 2, 4, 5, 4, 3, 5, 4, 3, 2, 4, 5, 3]
+    blade_light = (132, 192, 74)
+    blade_mid = (104, 164, 58)
+    blade_dark = (78, 132, 44)
+    blade_tip = (64, 112, 36)
     for x in range(N):
         d = overhang[x]
-        # Subtle shadow right under the grass lip
+        # Crisp 1px shadow cast on dirt right under the grass edge
         if d < N:
             r, g, b, _ = img.getpixel((x, d))
-            img.putpixel((x, d), (clamp(r * 0.72), clamp(g * 0.72), clamp(b * 0.72), 255))
+            img.putpixel((x, d), (clamp(r * 0.68), clamp(g * 0.68), clamp(b * 0.68), 255))
         for y in range(d):
             if y == 0:
-                c = blade_pal[3 if (x + rng.randint(0, 1)) % 2 == 0 else 2]
+                c = blade_light if (x % 3 != 0) else blade_mid
             elif y == d - 1:
-                c = blade_pal[0]
+                c = blade_tip if (x % 2 == 0) else blade_dark
             else:
-                c = blade_pal[1 if (x + y) % 2 == 0 else 2]
+                c = blade_mid if ((x + y) % 2 == 0) else blade_dark
             img.putpixel((x, y), c + (255,))
     return img
 
 
 def grass_block_snow():
-    img = dirt()
-    overhang = [4, 5, 5, 4, 3, 5, 6, 5, 4, 4, 6, 5, 4, 5, 4, 4]
+    img = from_grid(DIRT_GRID, DIRT_PAL)
+    overhang = [4, 5, 5, 3, 3, 5, 6, 4, 3, 5, 5, 4, 3, 5, 4, 4]
     for x in range(N):
         d = overhang[x]
         if d < N:
             r, g, b, _ = img.getpixel((x, d))
-            img.putpixel((x, d), (clamp(r * 0.75), clamp(g * 0.75), clamp(b * 0.78), 255))
+            img.putpixel((x, d), (clamp(r * 0.72), clamp(g * 0.72), clamp(b * 0.76), 255))
         for y in range(d):
-            c = SNOW_PAL[3] if y == 0 else (SNOW_PAL[0] if y == d - 1 else SNOW_PAL[2])
-            img.putpixel((x, y), c + (255,))
-    return img
-
-
-def cobblestone():
-    """Beveled interlocking rounded stones with crisp mortar crevices."""
-    rng = random.Random(20)
-    seeds = [
-        (2.5, 2.5, 0), (8.0, 2.0, 1), (13.5, 3.0, 2),
-        (1.5, 7.5, 2), (6.5, 7.0, 0), (12.0, 8.0, 1),
-        (3.5, 13.0, 1), (9.5, 12.5, 2), (14.5, 13.5, 0),
-    ]
-    img = Image.new("RGBA", (N, N))
-    for y in range(N):
-        for x in range(N):
-            dists = []
-            for sx, sy, tone in seeds:
-                dx = min(abs(x - sx), N - abs(x - sx))
-                dy = min(abs(y - sy), N - abs(y - sy))
-                dists.append((math.hypot(dx, dy), tone, sy))
-            dists.sort(key=lambda t: t[0])
-            edge = (dists[1][0] - dists[0][0]) < 0.85
-            if edge:
-                c = (62, 66, 74)
+            if y == 0:
+                c = (248, 252, 255)
+            elif y == d - 1:
+                c = (204, 220, 236)
             else:
-                base = STONE_PAL[1 + dists[0][1]]
-                # Top-left bevel highlight on each stone
-                dy_top = (y - dists[0][2]) % N
-                if dy_top > N / 2:
-                    dy_top -= N
-                shift = 12 if dy_top < -0.5 else (-10 if dy_top > 1.2 else 0)
-                jit = rng.randint(-5, 5)
-                c = (clamp(base[0] + shift + jit), clamp(base[1] + shift + jit), clamp(base[2] + shift + jit))
+                c = (232, 242, 252) if (x + y) % 2 == 0 else (222, 234, 246)
             img.putpixel((x, y), c + (255,))
     return img
 
 
-def bricks(pal, mortar, seed=30, mossy=False, cracked=False):
-    """Beveled 2-row running-bond stone/deepslate bricks."""
-    rng = random.Random(seed)
-    img = Image.new("RGBA", (N, N))
-    for y in range(N):
-        row = y // 8
-        ly = y % 8
-        offset = 0 if row % 2 == 0 else 8
-        for x in range(N):
-            lx = (x + offset) % 8
-            if ly == 0 or lx == 0:
-                c = mortar
-            elif ly == 1 or lx == 1:
-                # Top/left crisp highlight
-                c = pal[-1]
-            elif ly == 7 or lx == 7:
-                # Bottom/right bevel shadow
-                c = pal[0]
-            else:
-                c = pal[2 if (x + y + rng.randint(0, 1)) % 3 else 1]
-            if mossy and (ly <= 1 or lx <= 1) and rng.random() < 0.42:
-                c = rng.choice([(76, 118, 54), (96, 142, 64), (58, 96, 44)])
-            img.putpixel((x, y), c + (255,))
-    if cracked:
-        for px, py in [(3, 3), (4, 4), (5, 4), (6, 5), (11, 10), (12, 11), (12, 12), (13, 13)]:
-            img.putpixel((px, py), mortar + (255,))
-    return img
+# Crisp 4-row beveled planks (0=seam, 1=shadow, 2=mid, 3=grain, 4=top bevel)
+PLANKS_GRID = [
+    "0000000000000000",
+    "4434444044434444",
+    "2322322022322322",
+    "1121112012111121",
+    "0000000000000000",
+    "4440443444443444",
+    "2230232223222232",
+    "1210111211121112",
+    "0000000000000000",
+    "4344444434044434",
+    "2223223222023222",
+    "1121111211011211",
+    "0000000000000000",
+    "4443404443444443",
+    "2322202232232222",
+    "1112101211112111",
+]
+
+OAK_PLANK_PAL = {
+    "0": (106, 78, 44),
+    "1": (144, 112, 68),
+    "2": (166, 132, 82),
+    "3": (182, 148, 96),
+    "4": (196, 162, 108),
+}
+
+SPRUCE_PLANK_PAL = {
+    "0": (66, 44, 24),
+    "1": (94, 66, 38),
+    "2": (112, 80, 48),
+    "3": (126, 92, 56),
+    "4": (140, 104, 66),
+}
+
+BIRCH_PLANK_PAL = {
+    "0": (148, 134, 96),
+    "1": (186, 172, 128),
+    "2": (204, 190, 144),
+    "3": (218, 206, 158),
+    "4": (232, 220, 174),
+}
+
+# Vertical furrowed bark
+BARK_GRID = [
+    "0231012202310121",
+    "0221023201210232",
+    "1120022101221221",
+    "0231012112310121",
+    "0221123202210232",
+    "0121022101200221",
+    "1232012102310121",
+    "0221023202211232",
+    "0121022101210221",
+    "0231112002320121",
+    "0221023102210232",
+    "1120022111210221",
+    "0231012102310120",
+    "0221023202210231",
+    "0121022101210221",
+    "1232012102320121",
+]
+
+OAK_BARK_PAL = {
+    "0": (68, 48, 28),
+    "1": (88, 64, 38),
+    "2": (108, 80, 48),
+    "3": (126, 96, 60),
+}
+
+SPRUCE_BARK_PAL = {
+    "0": (40, 26, 16),
+    "1": (56, 38, 24),
+    "2": (72, 50, 32),
+    "3": (88, 64, 42),
+}
+
+BIRCH_BARK_GRID = [
+    "2223221222322221",
+    "2322222212223222",
+    "2000122322222222",
+    "2112222222000012",
+    "2222322222111222",
+    "3222222122222232",
+    "2200122223222222",
+    "2212222222220001",
+    "2222232212221122",
+    "2322222222222222",
+    "1220000122322223",
+    "2221112222222122",
+    "2222222200012222",
+    "3222122211222232",
+    "2223222222220012",
+    "2122223221221222",
+]
+
+BIRCH_BARK_PAL = {
+    "0": (46, 48, 52),
+    "1": (132, 134, 138),
+    "2": (218, 220, 218),
+    "3": (238, 238, 236),
+}
+
+# Crisp 16x16 blocky leaf clusters (greyscale for biome/season tinting; '.' = alpha 0)
+LEAVES_GRID = [
+    "321.2321.3212.23",
+    "2112321122111232",
+    "1.2321.231.23211",
+    "23211232112321.2",
+    "321.2321.3211232",
+    "11232112321.2321",
+    ".2321.232123211.",
+    "2321123211211232",
+    "321.2321.2321.21",
+    "2123211232112321",
+    "1.321.2321.2321.",
+    "2321123212321123",
+    "321.23211211.232",
+    "112321.232123211",
+    ".2321232112321.2",
+    "23211211.2321123",
+]
+
+LEAVES_PAL = {
+    ".": (0, 0, 0, 0),
+    "1": (118, 118, 118, 255),
+    "2": (166, 166, 166, 255),
+    "3": (212, 212, 212, 255),
+}
+
+# Crisp running-bond beveled bricks
+BRICKS_GRID = [
+    "0000000000000000",
+    "0444444104444441",
+    "0433232104323321",
+    "0423322104232231",
+    "0432232104323221",
+    "0422322104232321",
+    "0423221104223211",
+    "0111111101111111",
+    "0000000000000000",
+    "4441044444410444",
+    "3221043233210433",
+    "2321042322310422",
+    "3221043232210432",
+    "2231042323210423",
+    "2111042232110422",
+    "1111011111110111",
+]
+
+STONE_BRICK_PAL = {
+    "0": (70, 72, 76),
+    "1": (98, 100, 104),
+    "2": (122, 124, 128),
+    "3": (136, 138, 142),
+    "4": (154, 156, 160),
+}
+
+DEEPSLATE_BRICK_PAL = {
+    "0": (34, 35, 42),
+    "1": (54, 56, 64),
+    "2": (70, 72, 82),
+    "3": (82, 84, 94),
+    "4": (98, 100, 110),
+}
 
 
-def wood_planks(pal, seed=40):
-    """4 horizontal planks with beveled edges, subtle wood grain, and nail dots."""
-    rng = random.Random(seed)
-    img = Image.new("RGBA", (N, N))
-    joints = [4, 11, 2, 9]
-    for y in range(N):
-        plank = y // 4
-        ly = y % 4
-        for x in range(N):
-            if ly == 0 or x == joints[plank]:
-                c = pal[0]
-            elif ly == 1:
-                c = pal[3 if (x + plank) % 4 != 0 else 2]
-            elif ly == 3:
-                c = pal[1]
-            else:
-                c = pal[2 if rng.random() > 0.25 else 3]
-            img.putpixel((x, y), c + (255,))
-    return img
-
-
-def wood_log(bark_pal, seed=50, birch=False):
-    """Vertical furrowed tree bark (or crisp white/black birch bark)."""
-    rng = random.Random(seed)
-    img = Image.new("RGBA", (N, N))
-    if birch:
-        for y in range(N):
-            for x in range(N):
-                c = bark_pal[2 if rng.random() > 0.25 else 1]
-                img.putpixel((x, y), c + (255,))
-        for bx, by, bw in [(2, 3, 4), (10, 6, 4), (4, 11, 5), (11, 13, 3), (1, 14, 3)]:
-            for dx in range(bw):
-                img.putpixel(((bx + dx) % N, by), (52, 54, 58, 255))
-                if dx in (1, 2):
-                    img.putpixel(((bx + dx) % N, (by + 1) % N), (110, 112, 116, 255))
-        return img
-    col_bias = [rng.choice([0, 1, 2, 1]) for _ in range(N)]
-    for y in range(N):
-        for x in range(N):
-            furrow = (x % 4 == 0) or (x % 4 == 2 and (y + x) % 5 == 0)
-            if furrow:
-                c = bark_pal[0]
-            else:
-                idx = min(len(bark_pal) - 1, col_bias[x] + (1 if (y + x) % 4 == 0 else 0))
-                c = bark_pal[idx]
-            img.putpixel((x, y), c + (255,))
-    return img
-
-
-def wood_log_top(bark_pal, heart_pal):
-    """Concentric wood rings inside a crisp bark rim."""
+def log_top(bark_pal, heart_pal):
     img = Image.new("RGBA", (N, N))
     for y in range(N):
         for x in range(N):
             if x in (0, 15) or y in (0, 15):
-                c = bark_pal[0 if (x + y) % 2 == 0 else 1]
+                c = bark_pal["0" if (x + y) % 2 == 0 else "1"]
             elif x in (1, 14) or y in (1, 14):
-                c = bark_pal[2]
+                c = bark_pal["2"]
             else:
-                r = math.hypot(x - 7.5, y - 7.5)
-                ring = int(r * 1.15) % 2
-                c = heart_pal[1 if ring == 0 else 3]
-                if r < 1.8:
-                    c = heart_pal[0]
+                d = max(abs(x - 7.5), abs(y - 7.5))
+                if d < 1.6:
+                    c = heart_pal["0"]
+                elif int(d) % 2 == 0:
+                    c = heart_pal["2"]
+                else:
+                    c = heart_pal["4"]
             img.putpixel((x, y), c + (255,))
     return img
 
 
-def leaves(seed: int):
-    """Clustered 16x16 foliage with crisp alpha holes and multi-tone depth (greyscale for biome/season tinting)."""
-    rng = random.Random(seed)
-    img = Image.new("RGBA", (N, N), (0, 0, 0, 0))
-    # Draw overlapping 3x3 leaf clusters
-    clusters = [
-        (2, 2), (7, 1), (12, 3), (4, 6), (10, 7), (14, 8),
-        (1, 11), (6, 12), (12, 13), (8, 5), (3, 14), (14, 1),
-    ]
-    for cx, cy in clusters:
-        tone = rng.choice([155, 178, 202, 224])
-        for dy in range(-1, 2):
-            for dx in range(-1, 2):
-                if abs(dx) + abs(dy) == 2 and rng.random() < 0.45:
-                    continue
-                px, py = (cx + dx) % N, (cy + dy) % N
-                shade = tone + (14 if dy < 0 else (-18 if dy > 0 else 0))
-                s = clamp(shade)
-                img.putpixel((px, py), (s, s, s, 255))
+# Distinct JAPPA-inspired 16x16 ore cluster masks (0=stone, 1=rim, 2=dark ore, 3=mid ore, 4=bright gem)
+ORE_MASKS = {
+    "coal": [
+        (3, 3), (4, 3), (3, 4), (4, 4), (5, 4),
+        (10, 2), (11, 2), (10, 3), (11, 3), (12, 3),
+        (6, 9), (7, 9), (5, 10), (6, 10), (7, 10), (6, 11),
+        (11, 11), (12, 11), (11, 12), (12, 12), (13, 12),
+    ],
+    "iron": [
+        (2, 3), (3, 3), (4, 3), (3, 4),
+        (9, 4), (10, 4), (11, 4), (12, 4), (10, 5), (11, 5),
+        (4, 9), (5, 9), (6, 9), (5, 10), (6, 10),
+        (10, 11), (11, 11), (12, 11), (11, 12),
+    ],
+    "copper": [
+        (3, 2), (4, 2), (3, 3), (4, 3), (5, 3),
+        (10, 4), (11, 4), (10, 5), (11, 5), (12, 5),
+        (3, 10), (4, 10), (5, 10), (4, 11), (5, 11),
+        (9, 11), (10, 11), (11, 12), (10, 12),
+    ],
+    "gold": [
+        (3, 3), (4, 3), (4, 4), (5, 4),
+        (10, 3), (11, 3), (10, 4), (11, 4),
+        (4, 9), (5, 9), (4, 10), (5, 10), (6, 10),
+        (10, 10), (11, 10), (11, 11), (12, 11),
+    ],
+    "diamond": [
+        (3, 3), (4, 3), (3, 4), (4, 4),
+        (11, 3), (12, 3), (11, 4),
+        (6, 8), (7, 8), (6, 9), (7, 9),
+        (11, 11), (12, 11), (11, 12), (12, 12),
+        (2, 12), (3, 12), (3, 13),
+    ],
+    "emerald": [
+        (4, 2), (3, 3), (4, 3), (5, 3), (4, 4),
+        (11, 5), (10, 6), (11, 6), (12, 6), (11, 7),
+        (5, 11), (4, 12), (5, 12), (6, 12), (5, 13),
+    ],
+    "lapis": [
+        (3, 3), (4, 3), (5, 3), (3, 4), (4, 4),
+        (10, 3), (11, 3), (10, 4), (11, 4), (12, 4),
+        (5, 8), (6, 8), (7, 8), (5, 9), (6, 9),
+        (10, 11), (11, 11), (9, 12), (10, 12), (11, 12),
+    ],
+}
+
+ORE_COLORS = {
+    "coal": [(28, 28, 32), (46, 46, 52), (68, 68, 76)],
+    "iron": [(176, 134, 106), (212, 174, 146), (240, 214, 186)],
+    "copper": [(192, 98, 58), (228, 128, 76), (86, 186, 152)],
+    "gold": [(204, 144, 24), (246, 202, 48), (255, 244, 138)],
+    "diamond": [(36, 176, 198), (78, 232, 244), (196, 255, 255)],
+    "emerald": [(18, 154, 62), (52, 218, 100), (168, 255, 194)],
+    "lapis": [(24, 62, 158), (48, 104, 224), (128, 178, 255)],
+}
+
+
+def make_ore(base_img: Image.Image, kind: str) -> Image.Image:
+    img = base_img.copy()
+    pts = ORE_MASKS[kind]
+    dark, mid, bright = ORE_COLORS[kind]
+    pts_set = set(pts)
+    # Dark stone recess rim directly beneath ore pixels
+    for px, py in pts:
+        below = (px, (py + 1) % N)
+        if below not in pts_set:
+            r, g, b, _ = img.getpixel(below)
+            img.putpixel(below, (clamp(r * 0.72), clamp(g * 0.72), clamp(b * 0.72), 255))
+    # Crisp faceted ore pixels
+    for i, (px, py) in enumerate(pts):
+        has_above = (px, (py - 1) % N) in pts_set
+        has_left = ((px - 1) % N, py) in pts_set
+        if not has_above and not has_left:
+            c = bright
+        elif i % 3 == 0:
+            c = dark
+        else:
+            c = mid
+        img.putpixel((px, py), c + (255,))
     return img
 
 
-def ore_block(base_fn, gem_pal, seed: int):
-    """Hand-shaped faceted ore clusters embedded in stone/deepslate with dark crevice rims."""
-    img = base_fn()
-    rng = random.Random(seed)
-    clusters = [(3, 4), (10, 3), (6, 10), (12, 11)]
-    for cx, cy in clusters:
-        pts = [(cx, cy), (cx + 1, cy), (cx, cy + 1), (cx + 1, cy + 1)]
-        if rng.random() < 0.65:
-            pts.append((cx + rng.choice([-1, 2]), cy + rng.choice([0, 1])))
-        # Subtle dark rim underneath
-        for px, py in pts:
-            rx, ry = px % N, (py + 1) % N
-            r, g, b, _ = img.getpixel((rx, ry))
-            img.putpixel((rx, ry), (clamp(r * 0.72), clamp(g * 0.72), clamp(b * 0.72), 255))
-        # Faceted ore pixels
-        for i, (px, py) in enumerate(pts):
-            c = gem_pal[2] if i == 0 else (gem_pal[1] if i < 3 else gem_pal[0])
-            img.putpixel((px % N, py % N), c + (255,))
-    return img
-
-
-def water_still():
-    """Crystalline translucent wavy water."""
+def sand():
+    rng = random.Random(301)
+    pal = [(214, 198, 148), (224, 210, 162), (232, 220, 174), (240, 230, 188)]
     img = Image.new("RGBA", (N, N))
     for y in range(N):
         for x in range(N):
-            wave = math.sin((x / N) * math.tau * 2.0 + y * 0.55) * 0.5 + 0.5
-            ripple = math.cos((y / N) * math.tau + x * 0.4) * 0.5 + 0.5
-            t = wave * 0.6 + ripple * 0.4
-            c = lerp_rgb((36, 98, 198), (94, 174, 245), t)
-            img.putpixel((x, y), c + (188,))
+            # Subtle horizontal wind ripples + crisp fine grain
+            wave = (y % 4 == 0 and (x + y) % 3 != 0)
+            c = pal[3] if wave and rng.random() < 0.55 else rng.choice(pal[:3])
+            img.putpixel((x, y), c + (255,))
     return img
 
 
-def lava_still():
-    """Glowing molten lava with bright yellow-white magma veins and dark crust."""
-    n = tiled_value_noise(77, 4.0, 4.0)
-    pal = [(158, 34, 14), (206, 68, 18), (238, 118, 28), (252, 184, 54), (255, 236, 138)]
+def gravel():
+    rng = random.Random(302)
+    pal = [(96, 92, 92), (118, 114, 112), (138, 134, 130), (158, 152, 146), (174, 168, 160)]
     img = Image.new("RGBA", (N, N))
     for y in range(N):
         for x in range(N):
-            img.putpixel((x, y), pick_palette(pal, n[y][x]) + (255,))
+            img.putpixel((x, y), rng.choice(pal) + (255,))
     return img
 
 
 def glass():
-    """Crisp framed glass with subtle diagonal sheen."""
-    img = Image.new("RGBA", (N, N), (210, 235, 248, 24))
+    img = Image.new("RGBA", (N, N), (200, 230, 246, 20))
+    frame = (182, 218, 236, 230)
+    inner = (224, 246, 255, 190)
     for i in range(N):
-        for x, y in [(i, 0), (i, 15), (0, i), (15, i)]:
-            img.putpixel((x, y), (195, 224, 240, 225))
-    for x, y in [(3, 3), (4, 2), (2, 4), (11, 12), (12, 11)]:
-        img.putpixel((x, y), (240, 252, 255, 190))
+        for p in [(i, 0), (i, 15), (0, i), (15, i)]:
+            img.putpixel(p, frame)
+    for p in [(2, 3), (3, 2), (4, 2), (2, 4), (11, 13), (12, 12), (13, 11)]:
+        img.putpixel(p, inner)
     return img
 
 
-def obsidian():
-    pal = [(18, 14, 28), (28, 20, 44), (44, 30, 68), (68, 44, 102), (96, 64, 138)]
-    return make_layered(96, pal, sx=3.5, sy=3.5, fine=0.35)
-
-
-def sandstone(top=False, bottom=False, chiseled=False, cut=False):
-    if top:
-        return make_layered(61, SAND_PAL, sx=4.0, sy=4.0, fine=0.25)
-    if bottom:
-        return make_layered(62, SAND_PAL[:4], sx=3.5, sy=3.5, fine=0.35)
-    img = make_layered(63, SAND_PAL, sx=6.0, sy=2.0, fine=0.18)
-    for x in range(N):
-        img.putpixel((x, 0), SAND_PAL[4] + (255,))
-        img.putpixel((x, 3), SAND_PAL[0] + (255,))
-        if cut:
-            img.putpixel((x, 8), SAND_PAL[0] + (255,))
-            img.putpixel((x, 9), SAND_PAL[4] + (255,))
-    if chiseled:
-        # Ancient Builders geometric glyph
-        for i in range(4, 12):
-            img.putpixel((i, 5), (168, 144, 96, 255))
-            img.putpixel((i, 12), (168, 144, 96, 255))
-            img.putpixel((4, i), (168, 144, 96, 255))
-            img.putpixel((11, i), (168, 144, 96, 255))
-        for x, y in [(7, 8), (8, 8), (7, 9), (8, 9)]:
-            img.putpixel((x, y), (242, 204, 92, 255))
+def water_still():
+    img = Image.new("RGBA", (N, N))
+    pal = [(42, 108, 210), (54, 124, 224), (72, 146, 238), (98, 174, 248)]
+    for y in range(N):
+        for x in range(N):
+            idx = (x // 2 + y // 2 + (1 if (x + y * 2) % 5 == 0 else 0)) % 4
+            img.putpixel((x, y), pal[idx] + (186,))
     return img
 
 
-def lore_tablet(top=False):
-    img = bricks(DEEPSLATE_PAL, (38, 40, 48), seed=88)
-    if top:
-        for i in range(3, 13):
-            img.putpixel((i, 3), (220, 182, 76, 255))
-            img.putpixel((i, 12), (220, 182, 76, 255))
-            img.putpixel((3, i), (220, 182, 76, 255))
-            img.putpixel((12, i), (220, 182, 76, 255))
-    else:
-        # Glowing golden Builders rune script
-        for row in (4, 7, 10):
-            for x in range(3, 13):
-                if (x + row) % 3 != 0:
-                    img.putpixel((x, row), (246, 210, 96, 255))
+def lava_still():
+    img = Image.new("RGBA", (N, N))
+    pal = [(178, 42, 14), (218, 76, 18), (246, 130, 26), (255, 198, 60), (255, 242, 146)]
+    rng = random.Random(305)
+    for y in range(N):
+        for x in range(N):
+            vein = ((x + y) % 6 == 0) or ((x * 2 - y) % 7 == 0)
+            c = pal[4] if vein and rng.random() < 0.6 else pal[rng.randint(0, 3)]
+            img.putpixel((x, y), c + (255,))
     return img
 
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    oak_bark = [(76, 54, 34), (96, 70, 44), (114, 84, 54), (130, 98, 64)]
-    oak_heart = [(140, 108, 66), (166, 132, 84), (186, 152, 98), (202, 168, 112)]
-    spruce_bark = [(48, 34, 22), (62, 44, 28), (76, 54, 36), (90, 66, 44)]
-    spruce_heart = [(96, 68, 42), (114, 82, 52), (132, 96, 62), (148, 110, 74)]
-    birch_bark = [(192, 194, 196), (218, 220, 220), (236, 236, 234)]
-    birch_heart = [(178, 162, 122), (198, 182, 138), (214, 200, 154), (228, 214, 168)]
+    stone_img = from_grid(STONE_GRID, STONE_PAL)
+    deepslate_img = from_grid(DEEPSLATE_GRID, DEEPSLATE_PAL)
 
-    upgraded = {
-        "stone": stone,
-        "cobblestone": cobblestone,
-        "dirt": dirt,
-        "grass_block_top": grass_block_top,
-        "grass_block_side": grass_block_side,
-        "grass_block_snow": grass_block_snow,
-        "sand": lambda: make_layered(16, SAND_PAL, sx=5.0, sy=3.0, fine=0.22),
-        "gravel": lambda: make_layered(17, GRAVEL_PAL, sx=2.5, sy=2.5, fine=0.45),
-        "clay": lambda: make_layered(18, CLAY_PAL, sx=4.5, sy=3.5, fine=0.20),
-        "granite": lambda: make_layered(19, GRANITE_PAL, sx=3.5, sy=3.0, fine=0.35),
-        "diorite": lambda: make_layered(21, DIORITE_PAL, sx=3.0, sy=3.0, fine=0.42),
-        "andesite": lambda: make_layered(22, ANDESITE_PAL, sx=4.0, sy=3.0, fine=0.30),
-        "deepslate": deepslate,
-        "deepslate_top": lambda: make_layered(23, DEEPSLATE_PAL, sx=3.5, sy=3.5, fine=0.28),
-        "snow": lambda: make_layered(24, SNOW_PAL, sx=4.5, sy=4.0, fine=0.20),
-        "ice": lambda: make_layered(25, [(136, 188, 238), (156, 206, 248), (178, 222, 255), (206, 236, 255)], sx=5.0, sy=2.5, fine=0.18),
-        "oak_log": lambda: wood_log(oak_bark, 51),
-        "oak_log_top": lambda: wood_log_top(oak_bark, oak_heart),
-        "oak_planks": lambda: wood_planks(oak_heart, 52),
-        "spruce_log": lambda: wood_log(spruce_bark, 53),
-        "spruce_log_top": lambda: wood_log_top(spruce_bark, spruce_heart),
-        "spruce_planks": lambda: wood_planks(spruce_heart, 54),
-        "birch_log": lambda: wood_log(birch_bark, 55, birch=True),
-        "birch_log_top": lambda: wood_log_top([(170, 172, 174), (210, 212, 212), (232, 234, 232)], birch_heart),
-        "birch_planks": lambda: wood_planks(birch_heart, 56),
-        "oak_leaves": lambda: leaves(61),
-        "spruce_leaves": lambda: leaves(62),
-        "birch_leaves": lambda: leaves(63),
-        "stone_bricks": lambda: bricks(STONE_PAL, (72, 76, 84), seed=71),
-        "mossy_stone_bricks": lambda: bricks(STONE_PAL, (66, 76, 68), seed=72, mossy=True),
-        "cracked_stone_bricks": lambda: bricks(STONE_PAL, (68, 72, 80), seed=73, cracked=True),
-        "deepslate_bricks": lambda: bricks(DEEPSLATE_PAL, (36, 38, 46), seed=74),
-        "cracked_deepslate_bricks": lambda: bricks(DEEPSLATE_PAL, (36, 38, 46), seed=75, cracked=True),
-        "sandstone": lambda: sandstone(),
-        "sandstone_top": lambda: sandstone(top=True),
-        "sandstone_bottom": lambda: sandstone(bottom=True),
-        "cut_sandstone": lambda: sandstone(cut=True),
-        "chiseled_sandstone": lambda: sandstone(chiseled=True),
-        "lore_tablet_side": lambda: lore_tablet(False),
-        "lore_tablet_top": lambda: lore_tablet(True),
-        "water_still": water_still,
-        "lava_still": lava_still,
-        "glass": glass,
-        "obsidian": obsidian,
-        "coal_ore": lambda: ore_block(stone, [(28, 28, 32), (46, 46, 52), (66, 66, 74)], 81),
-        "iron_ore": lambda: ore_block(stone, [(168, 128, 102), (204, 166, 138), (232, 202, 174)], 82),
-        "copper_ore": lambda: ore_block(stone, [(188, 96, 56), (222, 126, 78), (94, 178, 146)], 83),
-        "gold_ore": lambda: ore_block(stone, [(204, 146, 26), (242, 198, 48), (255, 236, 118)], 84),
-        "diamond_ore": lambda: ore_block(stone, [(44, 178, 196), (86, 224, 238), (176, 250, 255)], 85),
-        "emerald_ore": lambda: ore_block(stone, [(24, 152, 68), (58, 212, 104), (156, 252, 184)], 86),
-        "lapis_ore": lambda: ore_block(stone, [(28, 64, 158), (52, 102, 216), (118, 166, 250)], 87),
-        "deepslate_coal_ore": lambda: ore_block(deepslate, [(22, 22, 26), (40, 40, 46), (60, 60, 68)], 91),
-        "deepslate_iron_ore": lambda: ore_block(deepslate, [(168, 128, 102), (204, 166, 138), (232, 202, 174)], 92),
-        "deepslate_copper_ore": lambda: ore_block(deepslate, [(188, 96, 56), (222, 126, 78), (94, 178, 146)], 93),
-        "deepslate_gold_ore": lambda: ore_block(deepslate, [(204, 146, 26), (242, 198, 48), (255, 236, 118)], 94),
-        "deepslate_diamond_ore": lambda: ore_block(deepslate, [(44, 178, 196), (86, 224, 238), (176, 250, 255)], 95),
-        "deepslate_emerald_ore": lambda: ore_block(deepslate, [(24, 152, 68), (58, 212, 104), (156, 252, 184)], 96),
-        "deepslate_lapis_ore": lambda: ore_block(deepslate, [(28, 64, 158), (52, 102, 216), (118, 166, 250)], 97),
-        "white_wool": lambda: make_layered(98, [(216, 214, 210), (228, 226, 222), (238, 237, 233), (246, 245, 242)], sx=3.0, sy=3.0, fine=0.30),
+    mossy_bricks = from_grid(BRICKS_GRID, STONE_BRICK_PAL)
+    rng = random.Random(77)
+    for y in range(N):
+        for x in range(N):
+            if BRICKS_GRID[y][x] in ("0", "1") and rng.random() < 0.48:
+                mossy_bricks.putpixel((x, y), rng.choice([(74, 122, 50, 255), (96, 146, 62, 255)]))
+
+    cracked_bricks = from_grid(BRICKS_GRID, STONE_BRICK_PAL)
+    for p in [(3, 2), (4, 3), (5, 3), (6, 4), (11, 10), (12, 11), (12, 12), (13, 13)]:
+        cracked_bricks.putpixel(p, (54, 56, 60, 255))
+
+    cracked_deep = from_grid(BRICKS_GRID, DEEPSLATE_BRICK_PAL)
+    for p in [(3, 2), (4, 3), (5, 3), (6, 4), (11, 10), (12, 11), (12, 12), (13, 13)]:
+        cracked_deep.putpixel(p, (24, 25, 30, 255))
+
+    textures = {
+        "stone": stone_img,
+        "deepslate": deepslate_img,
+        "deepslate_top": deepslate_img,
+        "cobblestone": from_grid(COBBLE_GRID, COBBLE_PAL),
+        "dirt": from_grid(DIRT_GRID, DIRT_PAL),
+        "grass_block_top": from_grid(GRASS_TOP_GRID, GRASS_TOP_PAL),
+        "grass_block_side": grass_block_side(),
+        "grass_block_snow": grass_block_snow(),
+        "oak_planks": from_grid(PLANKS_GRID, OAK_PLANK_PAL),
+        "spruce_planks": from_grid(PLANKS_GRID, SPRUCE_PLANK_PAL),
+        "birch_planks": from_grid(PLANKS_GRID, BIRCH_PLANK_PAL),
+        "oak_log": from_grid(BARK_GRID, OAK_BARK_PAL),
+        "oak_log_top": log_top(OAK_BARK_PAL, OAK_PLANK_PAL),
+        "spruce_log": from_grid(BARK_GRID, SPRUCE_BARK_PAL),
+        "spruce_log_top": log_top(SPRUCE_BARK_PAL, SPRUCE_PLANK_PAL),
+        "birch_log": from_grid(BIRCH_BARK_GRID, BIRCH_BARK_PAL),
+        "birch_log_top": log_top({"0": (140, 142, 146), "1": (200, 202, 202), "2": (232, 232, 230)}, BIRCH_PLANK_PAL),
+        "oak_leaves": from_grid(LEAVES_GRID, LEAVES_PAL),
+        "spruce_leaves": from_grid(LEAVES_GRID, LEAVES_PAL),
+        "birch_leaves": from_grid(LEAVES_GRID, LEAVES_PAL),
+        "stone_bricks": from_grid(BRICKS_GRID, STONE_BRICK_PAL),
+        "mossy_stone_bricks": mossy_bricks,
+        "cracked_stone_bricks": cracked_bricks,
+        "deepslate_bricks": from_grid(BRICKS_GRID, DEEPSLATE_BRICK_PAL),
+        "cracked_deepslate_bricks": cracked_deep,
+        "sand": sand(),
+        "gravel": gravel(),
+        "glass": glass(),
+        "water_still": water_still(),
+        "lava_still": lava_still(),
     }
 
-    for name, fn in upgraded.items():
-        fn().save(os.path.join(OUT, f"{name}.png"))
-    print(f"Upgraded {len(upgraded)} 16x16 default block textures in {os.path.normpath(OUT)}")
+    for kind in ORE_MASKS:
+        textures[f"{kind}_ore"] = make_ore(stone_img, kind)
+        textures[f"deepslate_{kind}_ore"] = make_ore(deepslate_img, kind)
+
+    for name, img in textures.items():
+        img.save(os.path.join(OUT, f"{name}.png"))
+    print(f"Generated {len(textures)} crisp handcrafted 16x16 pixel-art textures in {os.path.normpath(OUT)}")
 
 
 if __name__ == "__main__":

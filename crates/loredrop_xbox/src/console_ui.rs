@@ -39,6 +39,7 @@ impl PerfMode {
 }
 
 /// Active tab inside the Xbox Console Pause Menu.
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PauseTab {
     #[default]
@@ -47,6 +48,7 @@ pub enum PauseTab {
 }
 
 /// Actions returned from the Xbox Pause & Settings menu.
+#[allow(dead_code)]
 #[derive(Debug, Default)]
 pub struct PauseMenuResult {
     pub resume: bool,
@@ -57,7 +59,7 @@ pub struct PauseMenuResult {
 }
 
 /// Draws the centered Xbox Pause & Settings / Mod Loader menu.
-#[allow(clippy::too_many_arguments)]
+#[allow(dead_code, clippy::too_many_arguments)]
 pub fn draw_pause_menu(
     ctx: &egui::Context,
     tab: &mut PauseTab,

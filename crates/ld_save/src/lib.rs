@@ -117,6 +117,52 @@ pub fn save_world(dir: &Path, save: &WorldSave) -> Result<(), String> {
     Ok(())
 }
 
+/// Summary of one saved world shown in the Main Menu world selector.
+#[derive(Debug, Clone)]
+pub struct WorldSummary {
+    pub id: String,
+    pub dir: std::path::PathBuf,
+    pub seed: u64,
+    pub time_ticks: u64,
+}
+
+/// Sanitizes a human world name into a safe folder name.
+pub fn sanitize_world_id(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let trimmed = clean.trim_matches('_');
+    if trimmed.is_empty() { "world".to_string() } else { trimmed.to_string() }
+}
+
+/// Lists all saved worlds inside `saves_root` (e.g. `LocalState\saves\`).
+pub fn list_worlds(saves_root: &Path) -> Vec<WorldSummary> {
+    let Ok(rd) = std::fs::read_dir(saves_root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let dir = entry.path();
+        if dir.is_dir()
+            && let Some(meta) = load_meta(&dir)
+        {
+            let id = dir.file_name().and_then(|n| n.to_str()).unwrap_or("world").to_string();
+            out.push(WorldSummary { id, dir, seed: meta.seed, time_ticks: meta.time_ticks });
+        }
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
+}
+
+/// Deletes a saved world directory cleanly.
+pub fn delete_world(dir: &Path) -> Result<(), String> {
+    if dir.is_dir() {
+        std::fs::remove_dir_all(dir).map_err(|e| format!("delete {}: {e}", dir.display()))?;
+    }
+    Ok(())
+}
+
 /// Reads only `world.toml` (if present) so the engine can initialize with the
 /// saved seed before loading chunks.
 pub fn load_meta(dir: &Path) -> Option<WorldMeta> {
