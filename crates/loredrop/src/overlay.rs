@@ -119,8 +119,24 @@ pub fn draw(ctx: &egui::Context, show_debug: bool, d: &OverlayData) {
             )
         },
         {
+            let s = d.game.season();
+            let suffix = if d.game.season_override.is_some() { " (override)" } else { "" };
+            format!(
+                "Season: {} (day {}/{}){suffix}",
+                s.season.display_name(),
+                s.day_in_season,
+                s.days_per_season
+            )
+        },
+        {
             let w = &d.game.weather;
-            let local = match crate::weather::precipitation_at(&d.game.world, bx, by, bz) {
+            let local = match crate::weather::precipitation_at_with_season(
+                &d.game.world,
+                bx,
+                by,
+                bz,
+                Some(d.game.season()),
+            ) {
                 ld_game::weather::Precipitation::None => "dry biome",
                 ld_game::weather::Precipitation::Rain => "rain",
                 ld_game::weather::Precipitation::Snow => "snow",

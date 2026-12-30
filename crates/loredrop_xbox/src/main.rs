@@ -6,6 +6,7 @@
 
 #![cfg_attr(target_env = "msvc", windows_subsystem = "windows")]
 
+mod console_ui;
 mod gamepad;
 #[cfg(target_os = "windows")]
 mod uwp_window;

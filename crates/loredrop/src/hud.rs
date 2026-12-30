@@ -70,10 +70,21 @@ pub fn draw_slot(
 
 /// The hotbar along the bottom of the screen, plus the held item's name.
 pub fn draw_hotbar(ctx: &egui::Context, inv: &Inventory, icons: &[TextureHandle], items: &ItemRegistry) {
+    draw_hotbar_with_inset(ctx, inv, icons, items, 0.0);
+}
+
+/// Same as [`draw_hotbar`], lifted by `bottom_inset` points (for TV safe-area margins).
+pub fn draw_hotbar_with_inset(
+    ctx: &egui::Context,
+    inv: &Inventory,
+    icons: &[TextureHandle],
+    items: &ItemRegistry,
+    bottom_inset: f32,
+) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("hotbar")));
     let screen = ctx.content_rect();
     let total = SLOT * 9.0;
-    let origin = Pos2::new(screen.center().x - total / 2.0, screen.bottom() - SLOT - 8.0);
+    let origin = Pos2::new(screen.center().x - total / 2.0, screen.bottom() - SLOT - 8.0 - bottom_inset);
     for i in 0..9 {
         let rect = Rect::from_min_size(origin + Vec2::new(i as f32 * SLOT, 0.0), Vec2::splat(SLOT - 2.0));
         draw_slot(&painter, rect, inv.slots[i], icons, items, i == inv.selected);
@@ -154,13 +165,18 @@ pub struct Bars {
 /// Hearts (left) and hunger (right) above the hotbar, armour above the
 /// hearts, air bubbles above the hunger bar — the Minecraft layout.
 pub fn draw_bars(ctx: &egui::Context, icons: &StatIcons, bars: &Bars) {
+    draw_bars_with_inset(ctx, icons, bars, 0.0);
+}
+
+/// Same as [`draw_bars`], lifted by `bottom_inset` points (for TV safe-area margins).
+pub fn draw_bars_with_inset(ctx: &egui::Context, icons: &StatIcons, bars: &Bars, bottom_inset: f32) {
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("bars")));
     let screen = ctx.content_rect();
     let size = 18.0;
     let total = SLOT * 9.0;
     let left = screen.center().x - total / 2.0;
     let right = screen.center().x + total / 2.0;
-    let row1 = screen.bottom() - SLOT - 8.0 - size - 6.0;
+    let row1 = screen.bottom() - SLOT - 8.0 - bottom_inset - size - 6.0;
     let row2 = row1 - size - 2.0;
     let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
     // Value 0..20 drawn as 10 icons of 2 points each.

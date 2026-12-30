@@ -72,6 +72,8 @@ pub struct MenuGamepadOutput {
     pub secondary_changed: bool,
     pub scroll_y: f32,
     pub close_requested: bool,
+    /// True on the frame the Menu (Start) button is pressed while in-world.
+    pub pause_requested: bool,
 }
 
 /// Tracks previous controller state to emit clean edge-triggered actions and
@@ -205,6 +207,9 @@ impl GamepadDriver {
             }
             if snap.rb && !self.prev.rb {
                 input.add_scroll(-1.0);
+            }
+            if snap.menu && !self.prev.menu {
+                menu_out.pause_requested = true;
             }
 
             // Smooth right-stick camera look.

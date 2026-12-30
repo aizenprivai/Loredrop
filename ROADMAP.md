@@ -12,7 +12,7 @@ Each phase ends with a report and requires director approval before the next beg
 | 5 | Core gameplay | ✅ Complete (approved) |
 | 6 | Survival systems | ✅ Complete (approved) |
 | 7 | Entities & AI | ✅ Complete (approved) |
-| 8 | World simulation & atmosphere (incl. seasons) | 🟡 In progress (Parts 1–5 done; Parts 6–7 remaining) |
+| 8 | World simulation & atmosphere (incl. seasons & audio) | ✅ Complete (Parts 1–7 done; verified on PC & Xbox Series S) |
 | 9 | Persistence & advanced systems (incl. mod runtime investigation) | ⏳ |
 | 10 | Optimisation & performance (incl. LOD) | ⏳ |
 | 11 | Polish & release candidate | ⏳ |

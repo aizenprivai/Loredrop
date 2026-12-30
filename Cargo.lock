@@ -1429,6 +1429,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ld_audio"
+version = "0.1.0"
+dependencies = [
+ "log",
+]
+
+[[package]]
 name = "ld_config"
 version = "0.1.0"
 dependencies = [
@@ -1602,6 +1609,7 @@ dependencies = [
  "glam",
  "image",
  "ld_assets",
+ "ld_audio",
  "ld_config",
  "ld_core",
  "ld_game",
@@ -1623,6 +1631,7 @@ dependencies = [
  "egui",
  "glam",
  "ld_assets",
+ "ld_audio",
  "ld_config",
  "ld_core",
  "ld_game",

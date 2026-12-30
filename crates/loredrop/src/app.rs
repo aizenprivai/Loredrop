@@ -24,7 +24,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::PhysicalKey;
 use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
-use crate::bootstrap::{FOLIAGE_TINT, GRASS_TINT, Loaded, UNDERWATER, load_game, load_world};
+use crate::bootstrap::{Loaded, UNDERWATER, load_game, load_world};
 
 const TICK: f64 = 1.0 / TICKS_PER_SECOND;
 const MAX_TICKS_PER_FRAME: u32 = 10;
@@ -251,6 +251,7 @@ struct App {
     /// How much of the sky colour the fog uses (1 outdoors, → 0 deep in a
     /// cave), eased over time so walking into a cave doesn't pop.
     fog_sky: f32,
+    audio: ld_audio::AudioEngine,
     screen: crate::screens::Screen,
     menu: crate::screens::MenuState,
 }
@@ -283,6 +284,7 @@ impl App {
                 if let Some(w) = options.weather {
                     g.weather.set(w);
                 }
+                g.season_override = options.season;
                 g.set_start_mode(match settings.gameplay.game_mode {
                     ld_config::GameModeSetting::Survival => GameMode::Survival,
                     ld_config::GameModeSetting::Creative => GameMode::Creative,
@@ -293,6 +295,7 @@ impl App {
             textures: Some(textures),
             world_ready_logged: false,
             fog_sky: 1.0,
+            audio: ld_audio::AudioEngine::new(),
             options,
             settings,
             input: InputState::new(),
@@ -379,6 +382,13 @@ impl App {
             self.accumulator = 0.0; // we're too far behind: drop the backlog
         }
         let alpha = self.accumulator / TICK;
+
+        // --- audio (Phase 8 Part 7) ---
+        self.audio.set_rain_level(self.game.weather.rain_level);
+        for ev in self.game.sound_events.drain(..) {
+            self.audio.play(ev);
+        }
+        self.audio.update(dt.as_secs_f32().min(0.1));
 
         // --- per-frame input ---
         let (dx, dy) = self.input.take_mouse_delta();
@@ -554,7 +564,8 @@ impl App {
                 eye.z.floor() as i32,
             ))
             .is_some_and(|b| self.game.world.registry.get(b).fluid == ld_world::FluidKind::Water);
-        let sky = self.game.weather.apply_to_sky(self.game.time.sky());
+        let season = self.game.season();
+        let sky = season.apply_to_sky(self.game.weather.apply_to_sky(self.game.time.sky()));
         // Underground, distant walls fade into darkness instead of the sky
         // colour (like Minecraft): follow the sky light at the camera.
         let eye_sky = self.game.world.light_at(ld_core::coords::BlockPos::new(
@@ -580,8 +591,8 @@ impl App {
                     (end * 0.7, end)
                 },
             )),
-            grass_tint: GRASS_TINT,
-            foliage_tint: FOLIAGE_TINT,
+            grass_tint: season.grass_tint,
+            foliage_tint: season.foliage_tint,
             sky: (!underwater).then_some(ld_render::SkyParams {
                 zenith: sky.zenith,
                 horizon: sky.horizon,
@@ -638,7 +649,7 @@ impl App {
         r.renderer.set_entities(&self.entity_vertices);
         self.particle_vertices.clear();
         if !underwater {
-            crate::weather::build_weather_particles(
+            crate::weather::build_weather_particles_with_season(
                 &self.game.world,
                 &self.game.weather,
                 &self.game.lightning,
@@ -646,6 +657,7 @@ impl App {
                 sky.daylight,
                 time,
                 self.settings.graphics.weather_particles,
+                Some(season),
                 &mut self.particle_vertices,
             );
         }

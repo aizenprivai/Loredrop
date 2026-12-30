@@ -145,9 +145,9 @@
 - [x] Part 3: spawning by light level (surface at night, caves), zombies/skeletons burn in daylight, spiders calm in bright light
 - [x] Part 4: weather (rain, snow, thunderstorms, lightning bolts, overcast sky, biome precipitation, fire extinguishing, `--weather`, F3 weather)
 - [x] Part 5: water/lava flow (levels, infinite water, water+lava → obsidian/cobblestone/stone); falling sand and gravel (with torch item-drop)
-- [ ] Part 6: seasons (design questions for the director first)
-- [ ] Part 7: audio (kira): ambient, block, creature sounds; music system
-- [ ] Phase 8 report, launch the game for the director
+- [x] Part 6: seasons (`ld_game::season`, seasonal grass/foliage/sky palettes, winter snowfall, F3 display, `--season` CLI, Xbox Pause Menu switcher)
+- [x] Part 7: audio (`crates/ld_audio` 48 kHz stereo procedural SFX/ambient/music mixer, UWP-safe, wired into desktop & Xbox)
+- [x] Phase 8 report & physical Xbox Series S verification (120 FPS @ RD 12, 91 FPS @ RD 16)
 - [ ] Director approval of Phase 8 report
 
 ## Deferred from Phase 8

@@ -23,7 +23,8 @@ use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Display::DisplayInformation;
 use windows::Storage::ApplicationData;
 use windows::UI::Core::{
-    CoreProcessEventsOption, CoreWindow, CoreWindowEventArgs, WindowSizeChangedEventArgs,
+    BackRequestedEventArgs, CoreProcessEventsOption, CoreWindow, CoreWindowEventArgs,
+    SystemNavigationManager, WindowSizeChangedEventArgs,
 };
 use windows_core::{Interface, Ref, Result, implement};
 
@@ -180,6 +181,20 @@ impl IFrameworkView_Impl for LoredropView_Impl {
             return Ok(());
         };
         let _ = win.Activate();
+
+        // Intercept Xbox OS "Back" navigation (the controller B button) so pressing
+        // B in-game (sneak / descend / close menu) NEVER suspends or exits the app.
+        if let Ok(nav) = SystemNavigationManager::GetForCurrentView() {
+            let _ = nav.BackRequested(&windows::Foundation::EventHandler::<BackRequestedEventArgs>::new(
+                move |_, args| {
+                    if let Some(a) = args.as_ref() {
+                        let _ = a.SetHandled(true);
+                    }
+                    Ok(())
+                },
+            ));
+            log::info!("Registered SystemNavigationManager::BackRequested handler (B-button protected)");
+        }
 
         let size = core_window_physical_size(&win);
         let local_folder = uwp_local_folder();

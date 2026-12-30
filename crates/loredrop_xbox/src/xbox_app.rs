@@ -1,16 +1,17 @@
 //! Loredrop Xbox Series S game loop, DX12 `Renderer` orchestration, and TV-scaled `egui` UI.
 
+use crate::console_ui::{self, PerfMode};
 use crate::gamepad::{GamepadDriver, poll_primary_gamepad};
 use ld_config::{Backend, Settings};
 use ld_input::{Action, InputState};
 use ld_render::{Camera, FrameParams, Renderer, UiFrame};
-use loredrop::bootstrap::{FOLIAGE_TINT, GRASS_TINT, Loaded, UNDERWATER, load_game};
+use loredrop::bootstrap::{Loaded, UNDERWATER, load_game};
 use loredrop::frame_stats::FrameStats;
 use loredrop::game::{Game, GameMode, TICKS_PER_SECOND};
 use loredrop::overlay::{self, OverlayData};
 use loredrop::{hud, icons, mobs, screens, settings_file, weather};
 use std::path::PathBuf;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const TICK: f64 = 1.0 / TICKS_PER_SECOND;
 const MAX_TICKS_PER_FRAME: u32 = 10;
@@ -47,9 +48,14 @@ pub struct XboxApp {
     show_debug: bool,
     world_ready_logged: bool,
     fog_sky: f32,
+    audio: ld_audio::AudioEngine,
     screen: screens::Screen,
     menu: screens::MenuState,
     pending_close: bool,
+    pause_open: bool,
+    perf_mode: PerfMode,
+    safe_area_pct: f32,
+    show_prompts: bool,
 }
 
 impl XboxApp {
@@ -68,9 +74,14 @@ impl XboxApp {
     {
         let settings_path = local_folder.join("settings.toml");
         let mut settings = settings_file::load_or_create(&settings_path);
-        // Xbox Series S only supports DirectX 12; always force DX12 + VSync.
+        // Xbox Series S only supports DirectX 12; default to 120 FPS (AutoNoVsync + 120 Hz pacer)
+        // when the user hasn't explicitly configured another limit.
         settings.graphics.backend = Backend::Dx12;
-        settings.graphics.vsync = true;
+        if settings.graphics.fps_limit == 0 && settings.graphics.vsync {
+            settings.graphics.vsync = false;
+            settings.graphics.fps_limit = 120;
+        }
+        let perf_mode = PerfMode::from_settings(settings.graphics.vsync, settings.graphics.fps_limit);
 
         let Loaded {
             world,
@@ -86,7 +97,7 @@ impl XboxApp {
             layers,
         } = load_game(&settings, None)?;
 
-        let mut renderer = Renderer::new(window, size, Backend::Dx12, true)?;
+        let mut renderer = Renderer::new(window, size, Backend::Dx12, settings.graphics.vsync)?;
         renderer.set_block_textures(textures.size, &textures.layers, settings.graphics.mipmap_levels);
 
         let egui_ctx = egui::Context::default();
@@ -142,9 +153,14 @@ impl XboxApp {
             accumulator: 0.0,
             world_ready_logged: false,
             fog_sky: 1.0,
+            audio: ld_audio::AudioEngine::new(),
             screen: screens::Screen::None,
             menu: screens::MenuState::default(),
             pending_close: false,
+            pause_open: false,
+            perf_mode,
+            safe_area_pct: 4.0,
+            show_prompts: true,
         })
     }
 
@@ -173,13 +189,54 @@ impl XboxApp {
         screens::return_cursor(&mut self.menu, &mut self.game.inventory, &self.game.items, creative);
         screens::return_grid(&mut self.menu, &mut self.game.inventory, &self.game.items);
         self.screen = screens::Screen::None;
+        self.pause_open = false;
         self.game.input_blocked = false;
         self.input.release_all();
+    }
+
+    fn apply_perf_mode(&mut self, mode: PerfMode) {
+        self.perf_mode = mode;
+        match mode {
+            PerfMode::Vsync => {
+                self.settings.graphics.vsync = true;
+                self.settings.graphics.fps_limit = 0;
+            }
+            PerfMode::Fps120 => {
+                self.settings.graphics.vsync = false;
+                self.settings.graphics.fps_limit = 120;
+            }
+            PerfMode::Uncapped => {
+                self.settings.graphics.vsync = false;
+                self.settings.graphics.fps_limit = 0;
+            }
+        }
+        self.renderer.set_vsync(self.settings.graphics.vsync);
+        log::info!(
+            "Xbox performance mode set to {} (vsync={}, fps_limit={})",
+            mode.label(),
+            self.settings.graphics.vsync,
+            self.settings.graphics.fps_limit
+        );
     }
 
     /// Runs one frame: polls Xbox controller, steps 20 TPS simulation, streams
     /// chunks, draws TV-scaled `egui` UI, and presents via DX12.
     pub fn frame(&mut self) -> Result<(), ld_render::RenderError> {
+        // Software frame pacer for 120 FPS mode when VSync is off.
+        if !self.settings.graphics.vsync && self.settings.graphics.fps_limit > 0 {
+            let target = Duration::from_secs_f64(1.0 / self.settings.graphics.fps_limit as f64);
+            let elapsed = self.last_frame.elapsed();
+            if elapsed < target {
+                let remaining = target - elapsed;
+                if remaining > Duration::from_millis(2) {
+                    std::thread::sleep(remaining - Duration::from_millis(1));
+                }
+                while self.last_frame.elapsed() < target {
+                    std::hint::spin_loop();
+                }
+            }
+        }
+
         let now = Instant::now();
         let dt = now - self.last_frame;
         self.last_frame = now;
@@ -189,10 +246,15 @@ impl XboxApp {
         let screen_pts = egui::Vec2::new(self.size.0 as f32 / ppp, self.size.1 as f32 / ppp);
 
         // --- Xbox Gamepad ---
-        let menu_open = self.screen != screens::Screen::None;
+        let menu_open = self.screen != screens::Screen::None || self.pause_open;
         let pad_snap = poll_primary_gamepad();
         let menu_pad =
             self.gamepad.update(pad_snap, dt.as_secs_f32().min(0.1), menu_open, screen_pts, &mut self.input);
+        if menu_pad.pause_requested && self.screen == screens::Screen::None {
+            self.pause_open = true;
+            self.game.input_blocked = true;
+            self.input.release_all();
+        }
         if menu_pad.close_requested && !matches!(self.screen, screens::Screen::Death { .. }) {
             self.close_screen();
         }
@@ -211,9 +273,16 @@ impl XboxApp {
         }
         let alpha = self.accumulator / TICK;
 
+        // --- Audio (Phase 8 Part 7) ---
+        self.audio.set_rain_level(self.game.weather.rain_level);
+        for ev in self.game.sound_events.drain(..) {
+            self.audio.play(ev);
+        }
+        self.audio.update(dt.as_secs_f32().min(0.1));
+
         // --- Per-frame look & toggles ---
         let (dx, dy) = self.input.take_mouse_delta();
-        if self.screen == screens::Screen::None {
+        if self.screen == screens::Screen::None && !self.pause_open {
             self.game.look(dx, dy, &self.settings);
         }
         if self.input.take_press(Action::ToggleDebugOverlay) {
@@ -306,7 +375,7 @@ impl XboxApp {
             time: Some(self.started.elapsed().as_secs_f64()),
             ..Default::default()
         };
-        if self.screen != screens::Screen::None {
+        if self.screen != screens::Screen::None || self.pause_open {
             raw.events.push(egui::Event::PointerMoved(menu_pad.cursor_pos));
             if menu_pad.primary_changed {
                 raw.events.push(egui::Event::PointerButton {
@@ -349,14 +418,19 @@ impl XboxApp {
             resolution: self.size,
             vsync: self.settings.graphics.vsync,
             fps_limit: self.settings.graphics.fps_limit,
-            mouse_captured: self.screen == screens::Screen::None,
+            mouse_captured: self.screen == screens::Screen::None && !self.pause_open,
             world: self.game.world.stats(center),
             render_distance: self.settings.graphics.render_distance,
-            menu_open: self.screen != screens::Screen::None,
+            menu_open: self.screen != screens::Screen::None || self.pause_open,
         };
-        let show_debug = self.show_debug;
+        let fps_now = self.stats.summary().fps;
+        let show_debug_flag = self.show_debug;
         let creative = self.game.mode == GameMode::Creative;
-        let is_menu_open = self.screen != screens::Screen::None;
+        let is_menu_open = self.screen != screens::Screen::None || self.pause_open;
+        let pause_open = self.pause_open;
+        let perf_mode = self.perf_mode;
+        let safe_inset_pts = screen_pts.y * (self.safe_area_pct / 100.0);
+        let hud_bottom_inset = safe_inset_pts + if self.show_prompts { 18.0 } else { 0.0 };
         let strength = self.game.attack_strength();
         let stat_icons = &self.stat_icons;
         let bars = (!creative).then(|| hud::Bars {
@@ -372,30 +446,54 @@ impl XboxApp {
         let (lore, journal) = (&self.game.lore, &self.game.journal);
         let (screen, menu) = (&self.screen, &mut self.menu);
         let cursor_pos = self.gamepad.cursor_pos();
+        let mut settings_copy = self.settings.clone();
+        let mut season_override_edit = self.game.season_override;
+        let mut safe_area_pct = self.safe_area_pct;
+        let mut show_debug_edit = self.show_debug;
+        let mut show_prompts_edit = self.show_prompts;
+        let game_mode = self.game.mode;
 
         let mut close_requested = false;
+        let mut pause_res = console_ui::PauseMenuResult::default();
         self.egui_ctx.set_pixels_per_point(ppp);
         let out = self.egui_ctx.run_ui(raw, |ui| {
-            overlay::draw(ui.ctx(), show_debug, &overlay_data);
-            hud::draw_hotbar(ui.ctx(), inv_ref, icon_tex, items);
+            overlay::draw(ui.ctx(), show_debug_flag, &overlay_data);
+            hud::draw_hotbar_with_inset(ui.ctx(), inv_ref, icon_tex, items, hud_bottom_inset);
             if let Some(b) = &bars {
-                hud::draw_bars(ui.ctx(), stat_icons, b);
+                hud::draw_bars_with_inset(ui.ctx(), stat_icons, b, hud_bottom_inset);
             }
             if !is_menu_open {
                 hud::draw_attack_indicator(ui.ctx(), strength);
             }
-            let mut m = screens::MenuCtx {
-                inventory: inv_ref,
-                items,
-                icons: icon_tex,
-                creative,
-                state: menu,
-                recipes,
-                furnace: furnace.as_mut(),
-                lore,
-                journal,
-            };
-            close_requested = screens::draw(ui.ctx(), screen, &mut m);
+            if pause_open {
+                pause_res = console_ui::draw_pause_menu(
+                    ui.ctx(),
+                    &mut settings_copy,
+                    game_mode,
+                    perf_mode,
+                    &mut season_override_edit,
+                    &mut safe_area_pct,
+                    &mut show_debug_edit,
+                    &mut show_prompts_edit,
+                    fps_now,
+                );
+            } else {
+                let mut m = screens::MenuCtx {
+                    inventory: inv_ref,
+                    items,
+                    icons: icon_tex,
+                    creative,
+                    state: menu,
+                    recipes,
+                    furnace: furnace.as_mut(),
+                    lore,
+                    journal,
+                };
+                close_requested = screens::draw(ui.ctx(), screen, &mut m);
+            }
+            if show_prompts_edit {
+                console_ui::draw_controller_prompts(ui.ctx(), is_menu_open, safe_inset_pts);
+            }
             if is_menu_open {
                 // Render a high-contrast Xbox virtual cursor ring on top of open menus.
                 let painter = ui
@@ -414,6 +512,29 @@ impl XboxApp {
             self.game.furnaces.insert(p, f);
         }
         self.game.inventory = inv;
+        self.settings = settings_copy;
+        self.game.season_override = season_override_edit;
+        self.safe_area_pct = safe_area_pct;
+        self.show_debug = show_debug_edit;
+        self.show_prompts = show_prompts_edit;
+        if let Some(new_perf) = pause_res.perf_mode_changed {
+            self.apply_perf_mode(new_perf);
+        }
+        if pause_res.toggle_mode {
+            self.game.mode = match self.game.mode {
+                GameMode::Creative => GameMode::Survival,
+                GameMode::Survival => GameMode::Creative,
+            };
+            if self.game.mode == GameMode::Survival {
+                self.game.player.flying = false;
+            }
+        }
+        if pause_res.save_settings {
+            self.on_suspend();
+        }
+        if pause_res.resume {
+            self.close_screen();
+        }
         self.pending_close |= close_requested;
 
         let ui_frame = UiFrame {
@@ -434,7 +555,8 @@ impl XboxApp {
                 eye.z.floor() as i32,
             ))
             .is_some_and(|b| self.game.world.registry.get(b).fluid == ld_world::FluidKind::Water);
-        let sky = self.game.weather.apply_to_sky(self.game.time.sky());
+        let season = self.game.season();
+        let sky = season.apply_to_sky(self.game.weather.apply_to_sky(self.game.time.sky()));
         let eye_sky = self.game.world.light_at(ld_core::coords::BlockPos::new(
             eye.x.floor() as i32,
             eye.y.floor() as i32,
@@ -457,8 +579,8 @@ impl XboxApp {
                     (end * 0.7, end)
                 },
             )),
-            grass_tint: GRASS_TINT,
-            foliage_tint: FOLIAGE_TINT,
+            grass_tint: season.grass_tint,
+            foliage_tint: season.foliage_tint,
             sky: (!underwater).then_some(ld_render::SkyParams {
                 zenith: sky.zenith,
                 horizon: sky.horizon,
@@ -514,7 +636,7 @@ impl XboxApp {
         self.renderer.set_entities(&self.entity_vertices);
         self.particle_vertices.clear();
         if !underwater {
-            weather::build_weather_particles(
+            weather::build_weather_particles_with_season(
                 &self.game.world,
                 &self.game.weather,
                 &self.game.lightning,
@@ -522,6 +644,7 @@ impl XboxApp {
                 sky.daylight,
                 time,
                 self.settings.graphics.weather_particles,
+                Some(season),
                 &mut self.particle_vertices,
             );
         }

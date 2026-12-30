@@ -50,6 +50,7 @@ pub struct Options {
     pub summon: Vec<String>,
     pub time: Option<u64>,
     pub weather: Option<ld_game::weather::WeatherKind>,
+    pub season: Option<ld_game::season::Season>,
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -68,6 +69,7 @@ fn parse_args() -> Result<Options, String> {
         summon: Vec::new(),
         time: None,
         weather: None,
+        season: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -102,6 +104,13 @@ fn parse_args() -> Result<Options, String> {
             "--fly" => o.fly = true,
             "--time" => o.time = Some(parse_time(&value("--time")?)?),
             "--weather" => o.weather = Some(parse_weather(&value("--weather")?)?),
+            "--season" => {
+                let txt = value("--season")?;
+                o.season =
+                    Some(ld_game::season::Season::parse(&txt).ok_or_else(|| {
+                        format!("--season: '{txt}' is not spring, summer, autumn or winter")
+                    })?);
+            }
             "--summon" => o.summon = value("--summon")?.split(',').map(|s| s.trim().to_string()).collect(),
             "--map" => {
                 let size = args.next().and_then(|a| a.parse().ok()).ok_or("--map needs <blocks> <file>")?;

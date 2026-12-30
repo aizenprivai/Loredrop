@@ -22,6 +22,7 @@ pub mod inventory;
 pub mod items;
 pub mod mining;
 pub mod mobs;
+pub mod season;
 pub mod stats;
 pub mod time;
 pub mod weather;

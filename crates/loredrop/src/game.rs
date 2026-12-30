@@ -102,6 +102,10 @@ pub struct Game {
     pub mobs: crate::mobs::Mobs,
     /// Creatures to place in front of the player once the ground has loaded (`--summon`).
     pub pending_summons: Vec<String>,
+    /// Optional explicit season override (`--season` or Xbox Pause Menu); `None` follows world time.
+    pub season_override: Option<ld_game::season::Season>,
+    /// Sound events queued during ticks, drained each frame by the audio engine.
+    pub sound_events: Vec<ld_audio::SoundEvent>,
 }
 
 impl Game {
@@ -199,6 +203,19 @@ impl Game {
                 .expect("empty mob list"),
             )),
             pending_summons: Vec::new(),
+            season_override: None,
+            sound_events: Vec::new(),
+        }
+    }
+
+    /// Current seasonal state (respecting `season_override` if set).
+    pub fn season(&self) -> ld_game::season::SeasonState {
+        match self.season_override {
+            Some(s) => ld_game::season::SeasonState::fixed(s),
+            None => ld_game::season::SeasonState::from_ticks(
+                self.time.ticks,
+                ld_game::season::DEFAULT_DAYS_PER_SEASON,
+            ),
         }
     }
 
@@ -347,6 +364,7 @@ impl Game {
         }
         let reduced = if source.armor_applies() { self.armor_reduce(amount) } else { amount };
         self.stats.damage(reduced, source);
+        self.sound_events.push(ld_audio::SoundEvent::Hurt);
     }
 
     /// Worn armour pieces' stats.
@@ -499,6 +517,7 @@ impl Game {
             ttl: 8,
             seed,
         });
+        self.sound_events.push(ld_audio::SoundEvent::Thunder { intensity: 0.9 });
         if self.player.pos.distance(strike) <= 3.5 {
             self.hurt(5.0, ld_game::stats::DamageSource::Fire);
             if self.mode == GameMode::Survival {

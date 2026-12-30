@@ -53,13 +53,29 @@ pub fn surface_y(world: &World, x: i32, z: i32) -> i32 {
 
 /// What kind of precipitation falls at `(x, y, z)` when it is raining.
 pub fn precipitation_at(world: &World, x: i32, y: i32, z: i32) -> Precipitation {
+    precipitation_at_with_season(world, x, y, z, None)
+}
+
+/// Same as [`precipitation_at`], shifting temperate rain to snow during Winter.
+pub fn precipitation_at_with_season(
+    world: &World,
+    x: i32,
+    y: i32,
+    z: i32,
+    season: Option<ld_game::season::SeasonState>,
+) -> Precipitation {
     let pos = BlockPos::new(x, y, z);
     let Some(col) = world.map.get(pos.chunk()) else {
         return Precipitation::Rain;
     };
     let (lx, _, lz) = pos.local();
     let biome = world.biomes.get(col.biome(lx as usize, lz as usize));
-    precipitation_for_biome(&biome.name, biome.snowy, y)
+    let base = precipitation_for_biome(&biome.name, biome.snowy, y);
+    if base == Precipitation::Rain && season.is_some_and(|s| s.temp_offset <= -0.4) {
+        Precipitation::Snow
+    } else {
+        base
+    }
 }
 
 /// True if `pos` is currently being rained on (active rain, rainy biome, open sky).
@@ -85,6 +101,22 @@ pub fn build_weather_particles(
     daylight: f32,
     time: f32,
     draw_precip: bool,
+    out: &mut Vec<ParticleVertex>,
+) {
+    build_weather_particles_with_season(world, weather, bolts, eye, daylight, time, draw_precip, None, out);
+}
+
+/// Same as [`build_weather_particles`], factoring in seasonal winter snowfall.
+#[allow(clippy::too_many_arguments)]
+pub fn build_weather_particles_with_season(
+    world: &World,
+    weather: &Weather,
+    bolts: &[LightningBolt],
+    eye: DVec3,
+    daylight: f32,
+    time: f32,
+    draw_precip: bool,
+    season: Option<ld_game::season::SeasonState>,
     out: &mut Vec<ParticleVertex>,
 ) {
     // 1. Lightning bolts (always drawn during strikes).
@@ -117,7 +149,7 @@ pub fn build_weather_particles(
             if y_min >= y_max {
                 continue;
             }
-            let precip = precipitation_at(world, x, y_min, z);
+            let precip = precipitation_at_with_season(world, x, y_min, z, season);
             if precip == Precipitation::None {
                 continue;
             }

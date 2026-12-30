@@ -1,0 +1,11 @@
+[package]
+name = "ld_audio"
+description = "Loredrop audio engine: procedural SFX/ambient synthesizer, 48 kHz stereo mixer, and cross-platform output."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+log = { workspace = true }

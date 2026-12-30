@@ -16,6 +16,7 @@ ld_input = { workspace = true }
 ld_world = { workspace = true }
 ld_game = { workspace = true }
 ld_assets = { workspace = true }
+ld_audio = { workspace = true }
 egui = { workspace = true }
 glam = { workspace = true }
 raw-window-handle = { workspace = true }
