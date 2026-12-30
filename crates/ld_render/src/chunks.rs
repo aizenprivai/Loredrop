@@ -69,6 +69,9 @@ pub(crate) struct ChunkRenderer {
     cutout_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
     texture_layout: wgpu::BindGroupLayout,
+    block_texture: wgpu::Texture,
+    block_texture_size: u32,
+    block_mip_count: u32,
     texture_bind_group: wgpu::BindGroup,
     sections: AHashMap<SectionPos, GpuSection>,
     /// Shared index buffer: quad `i` uses vertices 4i..4i+3 as (0,1,2, 0,2,3).
@@ -270,7 +273,7 @@ impl ChunkRenderer {
         // Until real textures arrive, bind a tiny placeholder (2 layers: the
         // OpenGL backend treats 1-layer arrays as plain 2D textures).
         let placeholder = vec![vec![255u8; 4]; 2];
-        let texture_bind_group =
+        let (block_texture, block_mip_count, texture_bind_group) =
             Self::make_texture_bind_group(device, None, &texture_layout, 1, &placeholder, 1);
         let quad_capacity = 16_384;
         let quad_indices = Self::make_quad_indices(device, quad_capacity);
@@ -289,6 +292,9 @@ impl ChunkRenderer {
             cutout_pipeline,
             translucent_pipeline,
             texture_layout,
+            block_texture,
+            block_texture_size: 1,
+            block_mip_count,
             texture_bind_group,
             sections: AHashMap::new(),
             quad_indices,
@@ -331,13 +337,14 @@ impl ChunkRenderer {
         size: u32,
         layers: &[Vec<u8>],
         mip_levels: u32,
-    ) -> wgpu::BindGroup {
+    ) -> (wgpu::Texture, u32, wgpu::BindGroup) {
         let mips = generate_mips(size, layers, mip_levels);
+        let mip_count = mips.len() as u32;
         let layer_count = layers.len().max(2) as u32;
         let desc = wgpu::TextureDescriptor {
             label: Some("block textures"),
             size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: layer_count },
-            mip_level_count: mips.len() as u32,
+            mip_level_count: mip_count,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8UnormSrgb,
@@ -372,14 +379,15 @@ impl ChunkRenderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("block textures"),
             layout,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
             ],
-        })
+        });
+        (texture, mip_count, bg)
     }
 
     pub fn set_textures(
@@ -390,7 +398,7 @@ impl ChunkRenderer {
         layers: &[Vec<u8>],
         mip_levels: u32,
     ) {
-        self.texture_bind_group = Self::make_texture_bind_group(
+        let (tex, mips, bg) = Self::make_texture_bind_group(
             device,
             Some(queue),
             &self.texture_layout,
@@ -398,6 +406,45 @@ impl ChunkRenderer {
             layers,
             mip_levels,
         );
+        self.block_texture = tex;
+        self.block_texture_size = size;
+        self.block_mip_count = mips;
+        self.texture_bind_group = bg;
+    }
+
+    /// Updates a single layer (and its mip chain) in-place on the GPU for `.mcmeta` animations.
+    pub fn update_texture_layer(&self, queue: &wgpu::Queue, layer: u32, rgba: &[u8]) {
+        let size = self.block_texture_size;
+        if size == 0 || rgba.len() != (size * size * 4) as usize {
+            return;
+        }
+        let mips = generate_mips(size, &[rgba.to_vec()], self.block_mip_count.saturating_sub(1));
+        for (level, mip_layers) in mips.iter().enumerate() {
+            let s = (size >> level).max(1);
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &self.block_texture,
+                    mip_level: level as u32,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &mip_layers[0],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(s * 4),
+                    rows_per_image: Some(s),
+                },
+                wgpu::Extent3d { width: s, height: s, depth_or_array_layers: 1 },
+            );
+        }
+    }
+
+    /// Removes every loaded section mesh from the GPU (called when switching worlds).
+    pub fn clear_sections(&mut self) {
+        self.sections.clear();
+        self.mesh_bytes = 0;
+        self.stats.sections_loaded = 0;
+        self.stats.mesh_bytes = 0;
     }
 
     /// Replaces this frame's entity triangles (camera-relative positions).

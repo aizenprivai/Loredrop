@@ -73,8 +73,9 @@ pub fn draw(ctx: &egui::Context, screen: &Screen, m: &mut MenuCtx) -> bool {
 
 fn panel_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(28, 28, 34, 235))
-        .stroke(Stroke::new(2.0, Color32::from_rgb(90, 90, 100)))
+        .fill(Color32::from_rgba_unmultiplied(36, 36, 38, 244))
+        .stroke(Stroke::new(2.0, Color32::from_rgb(120, 120, 126)))
+        .corner_radius(0.0)
         .inner_margin(12.0)
 }
 

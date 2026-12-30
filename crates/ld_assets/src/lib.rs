@@ -108,6 +108,39 @@ pub fn load_lore(assets: &Path) -> Result<Lore, String> {
     parse_lore(&read_data(assets, "lore.toml")?)
 }
 
+/// An animated Minecraft texture strip (e.g. `water_still.png` + `.mcmeta`).
+#[derive(Debug, Clone)]
+pub struct AnimatedTexture {
+    /// Layer index in the GPU texture array.
+    pub layer: u32,
+    /// Texture name (e.g. `"water_still"`).
+    pub name: String,
+    /// Square RGBA8 frames (`size * size * 4` bytes each).
+    pub frames: Vec<Vec<u8>>,
+    /// Playback timeline: `(frame_index, duration_ticks)`.
+    pub timeline: Vec<(usize, u32)>,
+    /// Total cycle length in 20 Hz game ticks.
+    pub total_ticks: u64,
+}
+
+impl AnimatedTexture {
+    /// Returns the frame index active at the given 20 Hz game tick.
+    pub fn frame_index_at(&self, tick: u64) -> usize {
+        if self.frames.is_empty() || self.timeline.is_empty() || self.total_ticks == 0 {
+            return 0;
+        }
+        let mut t = tick % self.total_ticks;
+        for &(idx, dur) in &self.timeline {
+            let d = dur.max(1) as u64;
+            if t < d {
+                return idx.min(self.frames.len() - 1);
+            }
+            t -= d;
+        }
+        0
+    }
+}
+
 /// Square RGBA textures, all the same size, ready for a texture array.
 pub struct TextureSet {
     /// Width = height, in pixels.
@@ -116,6 +149,12 @@ pub struct TextureSet {
     pub names: Vec<String>,
     /// RGBA8 pixels per layer, `size * size * 4` bytes each.
     pub layers: Vec<Vec<u8>>,
+    /// Animated `.mcmeta` / multi-frame strip textures to cycle on the GPU.
+    pub animations: Vec<AnimatedTexture>,
+    /// True if any loaded resource pack contains OptiFine CEM / Fresh Animations (`.jem`/`.jpm`).
+    pub has_fresh_animations: bool,
+    /// Entity names discovered in `optifine/cem/` across loaded packs.
+    pub cem_entities: Vec<String>,
 }
 
 impl TextureSet {
@@ -301,6 +340,8 @@ pub fn load_block_textures(assets: &Path, names: &[String]) -> TextureSet {
 struct IndexedZip {
     archive: zip::ZipArchive<std::fs::File>,
     index: std::collections::HashMap<String, String>,
+    mcmeta_index: std::collections::HashMap<String, String>,
+    cem_entities: Vec<String>,
 }
 
 impl IndexedZip {
@@ -308,10 +349,31 @@ impl IndexedZip {
         let f = std::fs::File::open(path).ok()?;
         let mut archive = zip::ZipArchive::new(f).ok()?;
         let mut index = std::collections::HashMap::new();
+        let mut mcmeta_index = std::collections::HashMap::new();
+        let mut cem_entities = Vec::new();
         for i in 0..archive.len() {
             if let Ok(entry) = archive.by_index(i) {
                 let raw = entry.name().to_string();
                 let norm = raw.replace('\\', "/").to_ascii_lowercase();
+                if norm.ends_with(".jem") || norm.ends_with(".jpm") {
+                    if let Some(stem) = Path::new(&norm).file_stem().and_then(|s| s.to_str()) {
+                        let s = stem.to_string();
+                        if !cem_entities.contains(&s) {
+                            cem_entities.push(s);
+                        }
+                    }
+                    continue;
+                }
+                if norm.ends_with(".png.mcmeta") {
+                    if let Some(pos) = norm.find("assets/minecraft/textures/") {
+                        let rel = &norm[pos + "assets/minecraft/textures/".len()..];
+                        mcmeta_index.insert(rel.to_string(), raw.clone());
+                    } else if let Some(pos) = norm.find("textures/") {
+                        let rel = &norm[pos + "textures/".len()..];
+                        mcmeta_index.entry(rel.to_string()).or_insert(raw.clone());
+                    }
+                    continue;
+                }
                 if !norm.ends_with(".png") {
                     continue;
                 }
@@ -325,7 +387,7 @@ impl IndexedZip {
                 }
             }
         }
-        Some(Self { archive, index })
+        Some(Self { archive, index, mcmeta_index, cem_entities })
     }
 
     fn read_rel(&mut self, rel: &str) -> Option<image::DynamicImage> {
@@ -336,6 +398,47 @@ impl IndexedZip {
         let mut buf = Vec::new();
         entry.read_to_end(&mut buf).ok()?;
         image::load_from_memory(&buf).ok()
+    }
+
+    fn read_mcmeta(&mut self, rel_png: &str) -> Option<String> {
+        use std::io::Read;
+        let key = format!("{}.mcmeta", rel_png.to_ascii_lowercase());
+        let entry_name = self.mcmeta_index.get(&key)?.clone();
+        let mut entry = self.archive.by_name(&entry_name).ok()?;
+        let mut s = String::new();
+        entry.read_to_string(&mut s).ok()?;
+        Some(s)
+    }
+}
+
+/// Parses a Minecraft `*.png.mcmeta` animation definition into `(frame_index, duration_ticks)`.
+fn parse_mcmeta_timeline(mcmeta_json: Option<&str>, frame_count: usize) -> Vec<(usize, u32)> {
+    let mut frametime = 2u32;
+    let mut custom: Vec<(usize, u32)> = Vec::new();
+    if let Some(raw) = mcmeta_json
+        && let Ok(v) = serde_json::from_str::<serde_json::Value>(raw)
+        && let Some(anim) = v.get("animation")
+    {
+        if let Some(ft) = anim.get("frametime").and_then(|x| x.as_u64()) {
+            frametime = (ft as u32).clamp(1, 200);
+        }
+        if let Some(arr) = anim.get("frames").and_then(|x| x.as_array()) {
+            for item in arr {
+                if let Some(idx) = item.as_u64() {
+                    custom.push(((idx as usize) % frame_count.max(1), frametime));
+                } else if let Some(obj) = item.as_object()
+                    && let Some(idx) = obj.get("index").and_then(|x| x.as_u64())
+                {
+                    let t = obj.get("time").and_then(|x| x.as_u64()).map(|x| x as u32).unwrap_or(frametime);
+                    custom.push(((idx as usize) % frame_count.max(1), t.clamp(1, 200)));
+                }
+            }
+        }
+    }
+    if !custom.is_empty() {
+        custom
+    } else {
+        (0..frame_count.max(1)).map(|i| (i, frametime)).collect()
     }
 }
 
@@ -521,18 +624,42 @@ pub fn load_block_textures_with_packs(assets: &Path, packs: &[PathBuf], names: &
             }
         }
 
-        fn find_in_sub(&mut self, sub: &str, stem: &str) -> Option<image::DynamicImage> {
+        fn read_mcmeta(&mut self, rel: &str) -> Option<String> {
+            match self {
+                PackSource::Dir(dir) => {
+                    let mc = dir.join("assets").join("minecraft").join("textures").join(format!("{rel}.mcmeta"));
+                    if mc.is_file() {
+                        return std::fs::read_to_string(&mc).ok();
+                    }
+                    let native = dir.join("textures").join(format!("{rel}.mcmeta"));
+                    if native.is_file() {
+                        return std::fs::read_to_string(&native).ok();
+                    }
+                    None
+                }
+                PackSource::Zip(z) => z.read_mcmeta(rel),
+            }
+        }
+
+        fn find_in_sub(&mut self, sub: &str, stem: &str) -> Option<(image::DynamicImage, Option<String>)> {
             let sub_variants: &[&str] = match sub {
                 "block" => &["block", "blocks"],
                 "item" => &["item", "items"],
-                other => return self.read_rel(&format!("{other}/{stem}.png")),
+                other => {
+                    let rel = format!("{other}/{stem}.png");
+                    let img = self.read_rel(&rel)?;
+                    let meta = self.read_mcmeta(&rel);
+                    return Some((img, meta));
+                }
             };
             // Primary name first, then legacy/alternate Minecraft names.
             let mut candidates = vec![stem];
             candidates.extend(texture_aliases(sub, stem));
             for cand in candidates {
                 for sv in sub_variants {
-                    if let Some(img) = self.read_rel(&format!("{sv}/{cand}.png")) {
+                    let rel = format!("{sv}/{cand}.png");
+                    if let Some(img) = self.read_rel(&rel) {
+                        let meta = self.read_mcmeta(&rel);
                         // Minecraft splits grass_block_side into dirt + tinted overlay!
                         if sub == "block"
                             && stem == "grass_block_side"
@@ -540,9 +667,9 @@ pub fn load_block_textures_with_packs(assets: &Path, packs: &[PathBuf], names: &
                                 .read_rel(&format!("{sv}/grass_block_side_overlay.png"))
                                 .or_else(|| self.read_rel(&format!("{sv}/grass_side_overlay.png")))
                         {
-                            return Some(composite_grass_overlay(img, ov));
+                            return Some((composite_grass_overlay(img, ov), meta));
                         }
-                        return Some(img);
+                        return Some((img, meta));
                     }
                 }
             }
@@ -551,17 +678,44 @@ pub fn load_block_textures_with_packs(assets: &Path, packs: &[PathBuf], names: &
     }
 
     let mut opened: Vec<PackSource> = Vec::new();
+    let mut cem_entities: Vec<String> = Vec::new();
     for p in packs {
         if p.is_dir() {
+            let cem_dir = p.join("assets").join("minecraft").join("optifine").join("cem");
+            if let Ok(rd) = std::fs::read_dir(cem_dir) {
+                for e in rd.flatten() {
+                    let ep = e.path();
+                    if ep.extension().is_some_and(|x| x.eq_ignore_ascii_case("jem") || x.eq_ignore_ascii_case("jpm"))
+                        && let Some(stem) = ep.file_stem().and_then(|s| s.to_str())
+                        && !cem_entities.contains(&stem.to_string())
+                    {
+                        cem_entities.push(stem.to_string());
+                    }
+                }
+            }
             opened.push(PackSource::Dir(p.clone()));
         } else if p.is_file()
             && let Some(z) = IndexedZip::open(p)
         {
+            for c in &z.cem_entities {
+                if !cem_entities.contains(c) {
+                    cem_entities.push(c.clone());
+                }
+            }
             opened.push(PackSource::Zip(z));
         }
     }
+    let has_fresh_animations = !cem_entities.is_empty();
+    if has_fresh_animations {
+        log::info!(
+            "ld_assets: detected Fresh Animations / OptiFine CEM pack ({} entity models)",
+            cem_entities.len()
+        );
+    }
 
-    let mut loaded: Vec<(String, Option<image::RgbaImage>)> = Vec::new();
+    // (name, first_frame, optional (all_strip_frames, mcmeta_json))
+    type LoadedEntry = (String, Option<image::RgbaImage>, Option<(Vec<image::RgbaImage>, Option<String>)>);
+    let mut loaded: Vec<LoadedEntry> = Vec::new();
     let mut overridden_count = 0usize;
     for name in names {
         let (sub, stem) = if let Some(item) = name.strip_prefix("item/") {
@@ -574,10 +728,10 @@ pub fn load_block_textures_with_packs(assets: &Path, packs: &[PathBuf], names: &
             ("block", name.as_str())
         };
 
-        let mut found: Option<image::DynamicImage> = None;
+        let mut found: Option<(image::DynamicImage, Option<String>)> = None;
         for src in opened.iter_mut().rev() {
-            if let Some(img) = src.find_in_sub(sub, stem) {
-                found = Some(img);
+            if let Some(pair) = src.find_in_sub(sub, stem) {
+                found = Some(pair);
                 break;
             }
             // For entity parts, also support cropping from standard Minecraft entity sheets!
@@ -596,7 +750,7 @@ pub fn load_block_textures_with_packs(assets: &Path, packs: &[PathBuf], names: &
                         let cropped = image::imageops::crop_imm(&rgba, x, y, w, h).to_image();
                         let side = w.max(h).max(16);
                         let sq = image::imageops::resize(&cropped, side, side, image::imageops::FilterType::Nearest);
-                        found = Some(image::DynamicImage::ImageRgba8(sq));
+                        found = Some((image::DynamicImage::ImageRgba8(sq), None));
                         break;
                     }
                 }
@@ -609,32 +763,47 @@ pub fn load_block_textures_with_packs(assets: &Path, packs: &[PathBuf], names: &
             overridden_count += 1;
         }
 
-        let dyn_img = match found {
-            Some(i) => Some(i),
+        let (dyn_img, mcmeta) = match found {
+            Some((i, m)) => (Some(i), m),
             None => {
                 let fallback = assets.join("textures").join(sub).join(format!("{stem}.png"));
                 match image::open(&fallback) {
-                    Ok(i) => Some(i),
+                    Ok(i) => {
+                        let meta_path = assets.join("textures").join(sub).join(format!("{stem}.png.mcmeta"));
+                        let meta = std::fs::read_to_string(meta_path).ok();
+                        (Some(i), meta)
+                    }
                     Err(e) => {
                         log::warn!(
                             "texture '{name}' could not be loaded ({}: {e}); using the missing texture",
                             fallback.display()
                         );
-                        None
+                        (None, None)
                     }
                 }
             }
         };
 
+        let mut anim_frames: Option<(Vec<image::RgbaImage>, Option<String>)> = None;
         let img = dyn_img.map(|i| {
-            let mut rgba = i.to_rgba8();
+            let rgba = i.to_rgba8();
             let w = rgba.width();
-            if rgba.height() > w {
-                rgba = image::imageops::crop_imm(&rgba, 0, 0, w, w).to_image();
+            if w > 0 && rgba.height() >= w * 2 {
+                let n = (rgba.height() / w).min(64);
+                let mut frames = Vec::with_capacity(n as usize);
+                for f in 0..n {
+                    frames.push(image::imageops::crop_imm(&rgba, 0, f * w, w, w).to_image());
+                }
+                let first = frames[0].clone();
+                anim_frames = Some((frames, mcmeta));
+                first
+            } else if rgba.height() > w {
+                image::imageops::crop_imm(&rgba, 0, 0, w, w).to_image()
+            } else {
+                rgba
             }
-            rgba
         });
-        loaded.push((name.clone(), img));
+        loaded.push((name.clone(), img, anim_frames));
     }
     if !opened.is_empty() {
         log::info!(
@@ -642,10 +811,18 @@ pub fn load_block_textures_with_packs(assets: &Path, packs: &[PathBuf], names: &
             names.len()
         );
     }
-    let size = loaded.iter().filter_map(|(_, i)| i.as_ref().map(|i| i.width())).max().unwrap_or(16).max(1);
+    let size = loaded.iter().filter_map(|(_, i, _)| i.as_ref().map(|i| i.width())).max().unwrap_or(16).max(1);
 
-    let mut set = TextureSet { size, names: vec![MISSING.to_string()], layers: vec![missing_texture(size)] };
-    for (name, img) in loaded {
+    let mut set = TextureSet {
+        size,
+        names: vec![MISSING.to_string()],
+        layers: vec![missing_texture(size)],
+        animations: Vec::new(),
+        has_fresh_animations,
+        cem_entities,
+    };
+    for (name, img, anim) in loaded {
+        let layer_idx = set.layers.len() as u32;
         let pixels = match img {
             Some(i) if i.width() == size => i.into_raw(),
             Some(i) => {
@@ -653,8 +830,32 @@ pub fn load_block_textures_with_packs(assets: &Path, packs: &[PathBuf], names: &
             }
             None => missing_texture(size),
         };
+        if let Some((raw_frames, meta_json)) = anim {
+            let frames: Vec<Vec<u8>> = raw_frames
+                .into_iter()
+                .map(|f| {
+                    if f.width() == size && f.height() == size {
+                        f.into_raw()
+                    } else {
+                        image::imageops::resize(&f, size, size, image::imageops::FilterType::Nearest).into_raw()
+                    }
+                })
+                .collect();
+            let timeline = parse_mcmeta_timeline(meta_json.as_deref(), frames.len());
+            let total_ticks: u64 = timeline.iter().map(|&(_, d)| d.max(1) as u64).sum();
+            set.animations.push(AnimatedTexture {
+                layer: layer_idx,
+                name: name.clone(),
+                frames,
+                timeline,
+                total_ticks,
+            });
+        }
         set.names.push(name);
         set.layers.push(pixels);
+    }
+    if !set.animations.is_empty() {
+        log::info!("ld_assets: {} animated .mcmeta texture(s) ready", set.animations.len());
     }
     set
 }
@@ -769,6 +970,14 @@ mod tests {
             // Standard 64x64 Minecraft zombie entity sheet
             zw.start_file("MyPackRoot/assets/minecraft/textures/entity/zombie/zombie.png", opts).unwrap();
             zw.write_all(&make_png([40, 180, 60, 255], 64, 64)).unwrap();
+            // Animated 16x48 (3-frame) water strip + .mcmeta
+            zw.start_file("MyPackRoot/assets/minecraft/textures/block/water_still.png", opts).unwrap();
+            zw.write_all(&make_png([30, 110, 220, 180], 16, 48)).unwrap();
+            zw.start_file("MyPackRoot/assets/minecraft/textures/block/water_still.png.mcmeta", opts).unwrap();
+            zw.write_all(br#"{"animation":{"frametime":3,"frames":[0,1,2,1]}}"#).unwrap();
+            // Fresh Animations / OptiFine CEM model marker
+            zw.start_file("MyPackRoot/assets/minecraft/optifine/cem/zombie.jem", opts).unwrap();
+            zw.write_all(br#"{"textureSize":[64,64],"models":[]}"#).unwrap();
             zw.finish().unwrap();
         }
 
@@ -781,6 +990,7 @@ mod tests {
             "stone".into(),
             "oak_planks".into(),
             "grass_block_side".into(),
+            "water_still".into(),
             "item/wooden_sword".into(),
             "entity/zombie_face".into(),
         ];
@@ -792,6 +1002,10 @@ mod tests {
         assert!(gpx[1] > gpx[0] && gpx[1] > gpx[2], "grass_block_side overlay should be tinted green: {gpx:?}");
         assert_eq!(&set.layers[set.layer_of("item/wooden_sword") as usize][0..4], &[210, 150, 40, 255]);
         assert_eq!(&set.layers[set.layer_of("entity/zombie_face") as usize][0..4], &[40, 180, 60, 255]);
+        assert!(set.has_fresh_animations, "CEM .jem should enable Fresh Animations detection");
+        assert_eq!(set.animations.len(), 1);
+        assert_eq!(set.animations[0].frames.len(), 3);
+        assert_eq!(set.animations[0].total_ticks, 12);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

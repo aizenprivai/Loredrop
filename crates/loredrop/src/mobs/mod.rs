@@ -143,6 +143,8 @@ pub struct Mobs {
     /// Blocks placed by Hollows. Breaking one provokes nearby Hollows; Hollows
     /// never pick these up again. (Not saved yet — Phase 9.)
     pub placed: HashSet<BlockPos>,
+    /// Enables Fresh Animations / OptiFine CEM expressive articulated mob motion.
+    pub fresh_animations: bool,
     /// Positions already changed this tick, so two creatures can't take or
     /// fill the same spot before the world is updated.
     claimed: HashSet<BlockPos>,
@@ -179,6 +181,7 @@ impl Mobs {
             arrows: Vec::new(),
             defs,
             placed: HashSet::new(),
+            fresh_animations: true,
             claimed: HashSet::new(),
             next_id: 1,
             rng: 0x5DEE_CE66_D1CE_4E5B,

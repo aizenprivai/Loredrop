@@ -91,9 +91,26 @@ impl Mobs {
             0.0
         };
         let tilt_m = Mat3::from_rotation_z(tilt.to_radians());
-        // Walk cycle.
+        // Walk cycle & Fresh Animations expressive articulation.
         let swing_amount = ((m.pos - m.prev_pos).length() as f32 * 6.0).min(1.0);
         let phase = m.walk_dist * 3.0;
+        let idle_t = (m.age as f32 + alpha as f32) * 0.14;
+        let fresh = self.fresh_animations && m.death_time == 0;
+        let stride_bounce = if fresh {
+            let hop = (phase * 2.0).sin().abs() * 0.065 * swing_amount;
+            let hover = if def.name == "hollow" { (idle_t * 1.3).sin() * 0.08 } else { 0.0 };
+            hop + hover
+        } else {
+            0.0
+        };
+        let body_sway = if fresh {
+            let roll = phase.sin() * 4.5 * swing_amount;
+            let pitch = (idle_t * 0.7).sin() * 1.8;
+            Mat3::from_rotation_z(roll.to_radians()) * Mat3::from_rotation_x(pitch.to_radians())
+        } else {
+            Mat3::IDENTITY
+        };
+        let base = base + Vec3::new(0.0, stride_bounce, 0.0);
         // Red tint while hurt or dying.
         let tint = if m.hurt_time > 0 || m.death_time > 0 {
             0xFF_8080
@@ -113,12 +130,29 @@ impl Mobs {
                 PartRole::Leg | PartRole::Arm => {
                     let p = phase + if part.phase == 1 { std::f32::consts::PI } else { 0.0 };
                     if def.name == "spider" {
-                        anim[1] = p.sin() * 20.0 * swing_amount; // spider legs sweep sideways
+                        anim[1] = p.sin() * if fresh { 26.0 } else { 20.0 } * swing_amount;
+                        if fresh {
+                            anim[2] = (p.cos() * 10.0) * swing_amount;
+                        }
+                    } else if fresh && part.role == PartRole::Arm {
+                        // Expressive Fresh Animations arm swing + subtle idle breathing sway
+                        anim[0] = p.sin() * 48.0 * swing_amount + idle_t.sin() * 3.5;
+                        anim[2] = (idle_t * 0.85).cos() * 3.0 * if part.phase == 1 { -1.0 } else { 1.0 };
                     } else {
-                        anim[0] = p.sin() * 40.0 * swing_amount;
+                        anim[0] = p.sin() * if fresh { 48.0 } else { 40.0 } * swing_amount;
                     }
                 }
-                PartRole::Head => anim[0] = m.head_pitch.clamp(-40.0, 40.0),
+                PartRole::Head => {
+                    anim[0] = m.head_pitch.clamp(-40.0, 40.0);
+                    if fresh {
+                        // Lively head bob while walking + curious tilt while idling
+                        anim[0] += (phase * 2.0).sin() * 4.5 * swing_amount + (idle_t * 0.9).sin() * 2.5;
+                        anim[2] = (idle_t * 0.55).sin() * 5.0;
+                        if def.name == "hollow" {
+                            anim[1] = (idle_t * 2.1).sin() * 6.0;
+                        }
+                    }
+                }
                 PartRole::Wing => anim[2] = if part.pivot[0] < 0.0 { -wing_flap } else { wing_flap },
                 PartRole::None => {}
             }
@@ -134,7 +168,7 @@ impl Mobs {
                     if cz { max.z } else { min.z },
                 );
                 let local = part_rot * (p - pivot) + pivot;
-                base + body * (tilt_m * local)
+                base + body * (tilt_m * (body_sway * local))
             };
             let side = layer_of(&part.tex);
             let front = part.front.as_deref().map(layer_of).unwrap_or(side);

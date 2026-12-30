@@ -15,8 +15,8 @@ Each phase ends with a report and requires director approval before the next beg
 | 8 | World simulation & atmosphere (incl. seasons & audio) | ✅ Complete (Parts 1–7 done; verified on PC & Xbox Series S @ 120 FPS) |
 | 9 | Persistence & advanced systems (`ld_save` world/player/block-edit saves) | ✅ Complete (PC & Xbox UWP `LocalFolder\saves\`) |
 | 10 | Optimisation & performance (shared GPU arena, multi-draw-indirect, occlusion culling, LOD) | ⏳ |
-| 11 | Polish & release candidate (unified settings UI, view bobbing, FOV effects, 16×16 art pass) | 🟡 In progress (59 default 16×16 textures upgraded + Xbox Pause/Mod Menu) |
-| 12 | **Minecraft Texture Packs & Modrinth Resource Pack Browser** | 🟡 In progress (Minecraft `assets/minecraft/textures/` overlay loader live; `.zip` & Modrinth API browser next) |
+| 11 | Polish & release candidate (unified Minecraft Java UI, view bobbing, sprint FOV, 16×16 art pass, 18-stele deep lore) | ✅ Complete (v1.0.2; verified on PC & Xbox Series S @ 120 FPS) |
+| 12 | **Minecraft Texture Packs, `.mcmeta` Animations, Fresh Animations (CEM) & Modrinth Browser** | ✅ Complete (v1.0.2; `.zip` stacker, 100% block/item/icon/grass/mob overrides, `.mcmeta` GPU animations, CEM/Fresh Animations, Modrinth 1-click browser) |
 | 13 | **Optional Mod Loader & Modular Client HUD** (Armor HUD, WAILA, Fullbright, Zoom, WASM/native plugins) | 🟡 In progress (Modular HUD & Mod Loader menu live on Xbox; WASM/plugin API & drag-layout editor next) |
 | 14 | **Shader Loader & Iris / OptiFine Shader Pack Support** (GLSL→WGSL via `naga`, shadow map + G-buffer + composite/final passes) | ⏳ |
 | 15 | **50 Crazy-Good Player & Developer Features** (see catalog below) | ⏳ |
@@ -26,9 +26,9 @@ Each phase ends with a report and requires director approval before the next beg
 
 ## Phase 12 — Minecraft Texture Packs & Modrinth Integration
 - [x] Direct Minecraft Java `assets/minecraft/textures/{block,item,entity}/*.png` folder overlay loader (`ld_assets::discover_resource_packs`)
-- [ ] `.zip` Minecraft resource pack reader (zero extraction needed on PC or Xbox)
-- [ ] **Modrinth Resource Pack Browser** (`https://api.modrinth.com/v2/search?facets=[["project_type:resourcepack"]]`) — search, preview thumbnails, 1-click download & hot-reload straight into `resourcepacks/` on PC and Xbox Series S!
-- [ ] `.mcmeta` animated textures, `grass_block_side_overlay` biome tinting, custom skyboxes, and resource-pack sound overrides.
+- [x] `.zip` Minecraft resource pack reader & priority stacker (zero extraction needed on PC or Xbox)
+- [x] **Modrinth Resource Pack Browser** (`https://api.modrinth.com/v2/search?facets=[["project_type:resourcepack"]]`) — search, 1-click download & hot-reload straight into `resourcepacks/` on Xbox Series S!
+- [x] `.mcmeta` animated textures (live GPU frame cycling), `grass_block_side_overlay` green compositing, entity sheet cropping, and **Fresh Animations / OptiFine CEM (`.jem`/`.jpm`)** articulated mob animations.
 
 ## Phase 13 — Optional Mod Loader & Modular Client HUD
 - [x] Live toggleable **Mod Loader / HUD Modules** menu (Armor HUD with durability %, FPS/TPS Pill, XYZ Coords Pill, Day/Clock/Season Pill, Target Block Info WAILA, Fullbright, Zoom)

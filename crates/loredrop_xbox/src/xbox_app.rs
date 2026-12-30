@@ -78,6 +78,10 @@ pub struct XboxApp {
     show_prompts: bool,
     camera_view: CameraView,
     walk_phase: f32,
+    view_bobbing: bool,
+    sprint_fov_bonus: f32,
+    animations: Vec<ld_assets::AnimatedTexture>,
+    anim_last_frames: Vec<usize>,
     logo_tex: Option<egui::TextureHandle>,
     skin_preview_tex: Option<egui::TextureHandle>,
     modrinth_inbox: Arc<Mutex<Option<ModrinthJobResult>>>,
@@ -150,6 +154,7 @@ impl XboxApp {
         renderer.set_block_textures(textures.size, &textures.layers, settings.graphics.mipmap_levels);
 
         let egui_ctx = egui::Context::default();
+        crate::main_menu::apply_minecraft_visuals(&egui_ctx);
         let icon_textures = raw_icons
             .iter()
             .enumerate()
@@ -164,6 +169,11 @@ impl XboxApp {
         let mut game = Game::new(world, items, recipes, drops, false);
         game.lore = lore;
         game.mobs = mobs::Mobs::new(mob_reg);
+        if textures.has_fresh_animations {
+            game.mobs.fresh_animations = true;
+        }
+        let anim_last_frames = vec![usize::MAX; textures.animations.len()];
+        let animations = textures.animations;
         game.set_start_mode(match settings.gameplay.game_mode {
             ld_config::GameModeSetting::Survival => GameMode::Survival,
             ld_config::GameModeSetting::Creative => GameMode::Creative,
@@ -242,6 +252,10 @@ impl XboxApp {
             show_prompts: true,
             camera_view: CameraView::FirstPerson,
             walk_phase: 0.0,
+            view_bobbing: true,
+            sprint_fov_bonus: 0.0,
+            animations,
+            anim_last_frames,
             logo_tex,
             skin_preview_tex,
             modrinth_inbox: Arc::new(Mutex::new(None)),
@@ -288,6 +302,8 @@ impl XboxApp {
                     // Save initial world.toml immediately so it appears in the Worlds list.
                     let _ = ld_save::save_world(&target_dir, &g.to_save());
                 }
+                // Clear old world's GPU chunk meshes so zero ghost blocks remain!
+                self.renderer.clear_chunks();
                 self.game = g;
                 self.save_dir = target_dir;
                 self.world_ready_logged = false;
@@ -335,7 +351,18 @@ impl XboxApp {
             .collect();
         self.looks = loredrop::bootstrap::item_looks(&self.game.items, &self.game.world.registry, &tex);
         self.layers = tex.names.iter().enumerate().map(|(i, n)| (n.clone(), i as u32)).collect();
-        log::info!("Hot-reloaded {} stacked resource pack(s) ({}px texture array)", stack.len(), tex.size);
+        if tex.has_fresh_animations {
+            self.game.mobs.fresh_animations = true;
+        }
+        self.anim_last_frames = vec![usize::MAX; tex.animations.len()];
+        self.animations = tex.animations;
+        log::info!(
+            "Hot-reloaded {} stacked resource pack(s) ({}px texture array, {} animated, cem={})",
+            stack.len(),
+            tex.size,
+            self.animations.len(),
+            tex.has_fresh_animations
+        );
     }
 
     fn open_screen(&mut self, screen: screens::Screen) {
@@ -475,6 +502,17 @@ impl XboxApp {
         }
         if ticks == MAX_TICKS_PER_FRAME {
             self.accumulator = 0.0;
+        }
+        // Advance `.mcmeta` animated textures on the GPU
+        if ticks > 0 && !self.animations.is_empty() {
+            let tick = self.game.tick;
+            for (i, anim) in self.animations.iter().enumerate() {
+                let frame = anim.frame_index_at(tick);
+                if self.anim_last_frames[i] != frame {
+                    self.anim_last_frames[i] = frame;
+                    self.renderer.update_block_texture_layer(anim.layer, &anim.frames[frame]);
+                }
+            }
         }
         let alpha = self.accumulator / TICK;
 
@@ -658,6 +696,8 @@ impl XboxApp {
         let mut show_prompts_edit = self.show_prompts;
         let mut hud_mods_edit = self.hud_mods.clone();
         let mut camera_view_edit = self.camera_view;
+        let mut view_bobbing_edit = self.view_bobbing;
+        let mut fresh_anim_edit = self.game.mobs.fresh_animations;
         let perf_mode = self.perf_mode;
         let game_mode = self.game.mode;
         let resonance = self.game.stele_resonance();
@@ -716,6 +756,8 @@ impl XboxApp {
                     perf_mode,
                     &mut season_override_edit,
                     &mut camera_view_edit,
+                    &mut view_bobbing_edit,
+                    &mut fresh_anim_edit,
                     &mut safe_area_pct,
                     &mut show_debug_edit,
                     &mut show_prompts_edit,
@@ -751,6 +793,8 @@ impl XboxApp {
         self.settings = settings_copy;
         self.hud_mods = hud_mods_edit;
         self.camera_view = camera_view_edit;
+        self.view_bobbing = view_bobbing_edit;
+        self.game.mobs.fresh_animations = fresh_anim_edit;
         self.game.season_override = season_override_edit;
         self.safe_area_pct = safe_area_pct;
         self.show_debug = show_debug_edit;
@@ -846,14 +890,29 @@ impl XboxApp {
             pixels_per_point: out.pixels_per_point,
         };
 
-        // --- 3D World Render (with slow panorama orbit on Title Screen + F5 3rd-person camera!) ---
+        // --- 3D World Render (panorama orbit on Title + Phase 11 View Bobbing + Sprint FOV + F5) ---
         let raw_eye = self.game.eye_position(alpha);
         let time = self.started.elapsed().as_secs_f32();
+        let target_sprint_fov = if self.game.player.sprinting && !self.menu_active { 8.0 } else { 0.0 };
+        self.sprint_fov_bonus += (target_sprint_fov - self.sprint_fov_bonus) * (dt.as_secs_f32() * 10.0).min(1.0);
         let (eye, cam_yaw, cam_pitch) = if self.menu_active && !self.has_entered_world {
             (raw_eye + glam::DVec3::new(0.0, 4.0, 0.0), (time * 6.0).rem_euclid(360.0), 12.0)
         } else {
+            let mut bob = glam::DVec3::ZERO;
+            if self.view_bobbing
+                && self.camera_view == CameraView::FirstPerson
+                && self.game.player.on_ground
+                && horiz_speed > 0.015
+            {
+                let amp = (horiz_speed * 4.5).min(1.0) as f64;
+                let yaw_rad = (self.game.yaw as f64).to_radians();
+                let right = glam::DVec3::new(yaw_rad.cos(), 0.0, yaw_rad.sin());
+                let side_bob = (self.walk_phase as f64).sin() * 0.045 * amp;
+                let up_bob = (self.walk_phase as f64 * 2.0).cos().abs() * 0.055 * amp;
+                bob = right * side_bob + glam::DVec3::new(0.0, up_bob, 0.0);
+            }
             player_model::resolve_camera(
-                raw_eye,
+                raw_eye + bob,
                 self.game.yaw,
                 self.game.pitch,
                 self.camera_view,
@@ -886,7 +945,11 @@ impl XboxApp {
                 position: eye,
                 yaw_deg: cam_yaw,
                 pitch_deg: cam_pitch,
-                fov_deg: if self.hud_mods.zoom { 30.0 } else { self.settings.graphics.fov },
+                fov_deg: if self.hud_mods.zoom {
+                    30.0
+                } else {
+                    self.settings.graphics.fov + self.sprint_fov_bonus
+                },
             },
             sky_color: if underwater { UNDERWATER } else { fog_color },
             fog: if underwater { Some((2.0, 28.0)) } else { None }.or(self.settings.graphics.fog.then(

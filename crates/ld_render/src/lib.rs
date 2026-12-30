@@ -386,6 +386,11 @@ impl Renderer {
         self.chunks.set_textures(&self.gpu.device, &self.gpu.queue, size, layers, mip_levels);
     }
 
+    /// Updates a single animated texture layer in-place on the GPU (`.mcmeta` animations).
+    pub fn update_block_texture_layer(&self, layer: u32, rgba: &[u8]) {
+        self.chunks.update_texture_layer(&self.gpu.queue, layer, rgba);
+    }
+
     /// Uploads (or replaces) the mesh of one section. An empty mesh removes it.
     pub fn upload_section(&mut self, pos: ld_core::coords::SectionPos, mesh: &ld_mesh::SectionMesh) {
         self.chunks.upload(&self.gpu.device, pos, mesh);
@@ -394,6 +399,11 @@ impl Renderer {
     /// Removes a section's mesh from the GPU.
     pub fn remove_section(&mut self, pos: ld_core::coords::SectionPos) {
         self.chunks.remove(pos);
+    }
+
+    /// Clears all uploaded chunk section meshes (prevents ghost blocks when switching worlds).
+    pub fn clear_chunks(&mut self) {
+        self.chunks.clear_sections();
     }
 
     /// Sets this frame's entity triangles (dropped items, breaking cracks…).

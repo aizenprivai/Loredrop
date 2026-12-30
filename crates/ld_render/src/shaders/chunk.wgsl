@@ -191,23 +191,25 @@ fn fs_cutout(in: VertexOut) -> @location(0) vec4<f32> {
 fn fs_translucent(in: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(block_textures, block_sampler, in.uv, in.layer);
     let view_dir = normalize(-in.rel_pos + vec3<f32>(0.0001));
-    // Procedural micro-wave ripple normal on water surfaces
-    let w1 = sin(in.uv.x * 6.283 + in.uv.y * 3.141) * 0.045;
-    let w2 = cos(in.uv.y * 7.5 - in.uv.x * 4.2) * 0.045;
+    // Procedural micro-wave ripple normal on water/ice surfaces
+    let w1 = sin(in.uv.x * 6.283 + in.uv.y * 3.141) * 0.035;
+    let w2 = cos(in.uv.y * 7.5 - in.uv.x * 4.2) * 0.035;
     let n = normalize(in.normal + vec3<f32>(w1, 0.0, w2));
 
     let base = texel.rgb * in.color * in.light * in.lit;
-    // Fresnel sky reflection (stronger at grazing viewing angles)
-    let fresnel = pow(1.0 - max(dot(n, view_dir), 0.0), 3.5);
+    // Gentle Fresnel sky reflection at grazing angles, crystal-clear when looking down!
+    let fresnel = pow(1.0 - max(dot(n, view_dir), 0.0), 3.8);
     let sky_refl = mix(cam.sky_horizon.rgb, cam.sky_zenith.rgb, 0.45) * (0.35 + 0.65 * cam.misc.y);
-    var c = mix(base, sky_refl, clamp(fresnel * 0.65 * in.sky_factor, 0.0, 0.65));
+    var c = mix(base, sky_refl, clamp(fresnel * 0.50 * in.sky_factor, 0.0, 0.50));
 
-    // Sun specular sparkle across water waves
+    // Crisp sun specular sparkle
     let sun_dir = normalize(cam.sun.xyz + vec3<f32>(0.0001));
     let half_v = normalize(sun_dir + view_dir);
-    let spec = pow(max(dot(n, half_v), 0.0), 56.0) * cam.misc.y * in.sky_factor * (1.0 - cam.sky_zenith.w);
-    c += vec3<f32>(1.0, 0.96, 0.85) * spec * 1.15;
+    let spec = pow(max(dot(n, half_v), 0.0), 64.0) * cam.misc.y * in.sky_factor * (1.0 - cam.sky_zenith.w);
+    c += vec3<f32>(1.0, 0.96, 0.85) * spec * 1.05;
 
-    let alpha = clamp(texel.a + fresnel * 0.22, 0.55, 0.92);
+    // Minecraft-style surface transparency: clear from above (~0.42), denser at grazing angles (~0.74)
+    let base_alpha = min(texel.a, 0.46);
+    let alpha = clamp(base_alpha + fresnel * 0.30, 0.34, 0.76);
     return finish_color(in, c, alpha);
 }
