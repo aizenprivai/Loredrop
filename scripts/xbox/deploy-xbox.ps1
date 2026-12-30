@@ -30,30 +30,69 @@ Enable-TrustSelfSignedCerts
 $session = New-Object Microsoft.PowerShell.Commands.WebRequestSession
 $info = Invoke-WdpRequest -XboxIp $XboxIp -Port $Port -Path "/api/os/info" -Session $session
 $csrf = ""
-foreach ($c in $session.Cookies.GetCookies("https://${XboxIp}:${Port}/")) {
-    if ($c.Name -eq "CSRF-Token") { $csrf = $c.Value }
+$setCookie = $info.Headers["Set-Cookie"]
+if ($setCookie -and ($setCookie -match 'CSRF-Token=([^;,\s]+)')) {
+    $csrf = $Matches[1]
+}
+if ([string]::IsNullOrEmpty($csrf)) {
+    foreach ($c in $session.Cookies.GetCookies("https://${XboxIp}:${Port}/")) {
+        if ($c.Name -eq "CSRF-Token") { $csrf = $c.Value }
+    }
+}
+Write-Host "WDP CSRF token acquired: $(if ($csrf) { 'YES' } else { 'NO' })"
+
+# 1b. Cleanly uninstall any existing Loredrop package before installing (prevents 0x80270300 over-the-top errors)
+$existingResp = Invoke-WdpRequest -XboxIp $XboxIp -Port $Port -Path "/api/app/packagemanager/packages" -Session $session -CsrfToken $csrf
+$existingPkgs = ($existingResp.Content | ConvertFrom-Json).InstalledPackages | Where-Object { $_.Name -like "*Loredrop*" }
+foreach ($ep in $existingPkgs) {
+    Write-Host "Uninstalling previous package: $($ep.PackageFullName)"
+    $delPath = "/api/app/packagemanager/package?package=$([Uri]::EscapeDataString($ep.PackageFullName))"
+    try {
+        $delResp = Invoke-WdpRequest -XboxIp $XboxIp -Port $Port -Path $delPath -Method "DELETE" -Session $session -CsrfToken $csrf
+        Write-Host "Uninstall HTTP status: $($delResp.StatusCode)"
+        Start-Sleep -Seconds 2
+    } catch {
+        Write-Host "Warning: uninstall returned: $($_.Exception.Message)"
+    }
 }
 
-# 2. Upload package via multipart/form-data
+# 2. Upload package (plus Microsoft.VCLibs.140.00 framework dependency if present) via multipart/form-data
 $fileName = [System.IO.Path]::GetFileName($MsixPath)
 $uploadUri = "https://${XboxIp}:${Port}/api/app/packagemanager/package?package=$([Uri]::EscapeDataString($fileName))"
 Write-Host "=== Uploading $fileName to $uploadUri ==="
 
+$vcLibsPath = "${env:ProgramFiles(x86)}\Microsoft SDKs\Windows Kits\10\ExtensionSDKs\Microsoft.VCLibs\14.0\Appx\Retail\x64\Microsoft.VCLibs.x64.14.00.appx"
 $boundary = "----LoredropBoundary$([Guid]::NewGuid().ToString('N'))"
-$fileBytes = [System.IO.File]::ReadAllBytes($MsixPath)
-$headerText = "--$boundary`r`nContent-Disposition: form-data; name=`"$fileName`"; filename=`"$fileName`"`r`nContent-Type: application/octet-stream`r`n`r`n"
-$footerText = "`r`n--$boundary--`r`n"
-$headerBytes = [System.Text.Encoding]::UTF8.GetBytes($headerText)
-$footerBytes = [System.Text.Encoding]::UTF8.GetBytes($footerText)
-
 $ms = New-Object System.IO.MemoryStream
-$ms.Write($headerBytes, 0, $headerBytes.Length)
-$ms.Write($fileBytes, 0, $fileBytes.Length)
+
+function Add-MultipartFile {
+    param([System.IO.MemoryStream]$Stream, [string]$Boundary, [string]$FilePath)
+    $name = [System.IO.Path]::GetFileName($FilePath)
+    $hdr = "--$Boundary`r`nContent-Disposition: form-data; name=`"$name`"; filename=`"$name`"`r`nContent-Type: application/octet-stream`r`n`r`n"
+    $hdrBytes = [System.Text.Encoding]::UTF8.GetBytes($hdr)
+    $dataBytes = [System.IO.File]::ReadAllBytes($FilePath)
+    $crlf = [System.Text.Encoding]::UTF8.GetBytes("`r`n")
+    $Stream.Write($hdrBytes, 0, $hdrBytes.Length)
+    $Stream.Write($dataBytes, 0, $dataBytes.Length)
+    $Stream.Write($crlf, 0, $crlf.Length)
+}
+
+Add-MultipartFile -Stream $ms -Boundary $boundary -FilePath $MsixPath
+if (Test-Path $vcLibsPath) {
+    Write-Host "Including framework dependency: $vcLibsPath"
+    Add-MultipartFile -Stream $ms -Boundary $boundary -FilePath $vcLibsPath
+}
+$footerBytes = [System.Text.Encoding]::UTF8.GetBytes("--$boundary--`r`n")
 $ms.Write($footerBytes, 0, $footerBytes.Length)
 $bodyBytes = $ms.ToArray()
 $ms.Dispose()
 
 $headers = Get-WdpHeaders -CsrfToken $csrf
+$headers["Referer"] = "https://${XboxIp}:${Port}/"
+$headers["Origin"] = "https://${XboxIp}:${Port}"
+if (-not [string]::IsNullOrEmpty($csrf)) {
+    $headers["Cookie"] = "CSRF-Token=$csrf"
+}
 $uploadResp = Invoke-WebRequest `
     -Uri $uploadUri `
     -Method Post `

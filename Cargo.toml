@@ -73,3 +73,8 @@ opt-level = 3
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[patch.crates-io]
+# Gate desktop-only user32.dll / setupapi.dll calls in wgpu-hal DX12 when
+# compiling for Xbox Series S UWP (x86_64-uwp-windows-msvc).
+wgpu-hal = { path = "patches/wgpu-hal" }

@@ -374,6 +374,7 @@ impl XboxApp {
         let cursor_pos = self.gamepad.cursor_pos();
 
         let mut close_requested = false;
+        self.egui_ctx.set_pixels_per_point(ppp);
         let out = self.egui_ctx.run_ui(raw, |ui| {
             overlay::draw(ui.ctx(), show_debug, &overlay_data);
             hud::draw_hotbar(ui.ctx(), inv_ref, icon_tex, items);
@@ -416,9 +417,9 @@ impl XboxApp {
         self.pending_close |= close_requested;
 
         let ui_frame = UiFrame {
-            primitives: self.egui_ctx.tessellate(out.shapes, ppp),
+            primitives: self.egui_ctx.tessellate(out.shapes, out.pixels_per_point),
             textures_delta: out.textures_delta,
-            pixels_per_point: ppp,
+            pixels_per_point: out.pixels_per_point,
         };
 
         // --- 3D World Render ---
