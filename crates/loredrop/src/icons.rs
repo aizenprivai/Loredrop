@@ -41,14 +41,20 @@ pub fn render_all(
                 }
             }
             _ => {
-                let path = assets.join("textures").join("item").join(format!("{}.png", def.texture));
-                match image::open(&path) {
-                    Ok(img) => {
-                        let img = img.to_rgba8();
-                        let s = img.width().min(img.height()) as usize;
-                        flat(&img.into_raw(), s, [1.0; 3])
+                let key = format!("item/{}", def.texture);
+                let layer = textures.layer_of(&key) as usize;
+                if layer > 0 {
+                    flat(&textures.layers[layer], textures.size as usize, [1.0; 3])
+                } else {
+                    let path = assets.join("textures").join("item").join(format!("{}.png", def.texture));
+                    match image::open(&path) {
+                        Ok(img) => {
+                            let img = img.to_rgba8();
+                            let s = img.width().min(img.height()) as usize;
+                            flat(&img.into_raw(), s, [1.0; 3])
+                        }
+                        Err(_) => missing(),
                     }
-                    Err(_) => missing(),
                 }
             }
         })

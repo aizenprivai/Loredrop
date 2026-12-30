@@ -78,8 +78,17 @@ pub struct XboxApp {
     show_prompts: bool,
     camera_view: CameraView,
     walk_phase: f32,
+    logo_tex: Option<egui::TextureHandle>,
     skin_preview_tex: Option<egui::TextureHandle>,
     modrinth_inbox: Arc<Mutex<Option<ModrinthJobResult>>>,
+}
+
+fn load_logo_texture(ctx: &egui::Context, assets: &Path) -> Option<egui::TextureHandle> {
+    let path = assets.join("textures").join("ui").join("loredrop_logo.png");
+    let img = image::open(&path).ok()?.to_rgba8();
+    let ci =
+        egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    Some(ctx.load_texture("loredrop_title_logo", ci, egui::TextureOptions::LINEAR))
 }
 
 fn load_skin_texture(ctx: &egui::Context, path: &Path) -> Option<egui::TextureHandle> {
@@ -166,6 +175,7 @@ impl XboxApp {
         let available_packs = ld_assets::discover_all_packs(&packs_dir);
         let selected_packs: Vec<PathBuf> = available_packs.iter().map(|p| p.path.clone()).collect();
         let skins = ld_assets::discover_skins(&assets, &skins_dir);
+        let logo_tex = load_logo_texture(&egui_ctx, &assets);
         let skin_preview_tex = skins.first().and_then(|(_, p)| load_skin_texture(&egui_ctx, p));
         let worlds = ld_save::list_worlds(&saves_root);
 
@@ -232,6 +242,7 @@ impl XboxApp {
             show_prompts: true,
             camera_view: CameraView::FirstPerson,
             walk_phase: 0.0,
+            logo_tex,
             skin_preview_tex,
             modrinth_inbox: Arc::new(Mutex::new(None)),
         })
@@ -286,6 +297,9 @@ impl XboxApp {
                 self.main_menu.worlds = ld_save::list_worlds(&self.saves_root);
                 self.game.input_blocked = false;
                 self.input.release_all();
+                if !self.main_menu.selected_packs.is_empty() {
+                    self.hot_reload_resource_packs();
+                }
                 log::info!("Entered world {}", self.save_dir.display());
             }
             Err(e) => log::error!("Failed to load world {}: {e}", target_dir.display()),
@@ -336,8 +350,9 @@ impl XboxApp {
         screens::return_grid(&mut self.menu, &mut self.game.inventory, &self.game.items);
         self.screen = screens::Screen::None;
         if self.menu_active {
-            if self.main_menu.page != MenuPage::Title {
-                self.main_menu.page = MenuPage::Title;
+            let root = if self.has_entered_world { MenuPage::Pause } else { MenuPage::Title };
+            if self.main_menu.page != root {
+                self.main_menu.page = root;
             } else if self.has_entered_world {
                 self.menu_active = false;
                 self.game.input_blocked = false;
@@ -429,11 +444,16 @@ impl XboxApp {
         let menu_pad =
             self.gamepad.update(pad_snap, dt.as_secs_f32().min(0.1), menu_open, screen_pts, &mut self.input);
         if menu_pad.pause_requested && self.screen == screens::Screen::None {
-            self.menu_active = true;
-            self.main_menu.page = MenuPage::Title;
-            self.main_menu.worlds = ld_save::list_worlds(&self.saves_root);
-            self.main_menu.available_packs = ld_assets::discover_all_packs(&self.packs_dir);
-            self.game.input_blocked = true;
+            if self.menu_active && self.has_entered_world && self.main_menu.page == MenuPage::Pause {
+                self.menu_active = false;
+                self.game.input_blocked = false;
+            } else {
+                self.menu_active = true;
+                self.main_menu.page = if self.has_entered_world { MenuPage::Pause } else { MenuPage::Title };
+                self.main_menu.worlds = ld_save::list_worlds(&self.saves_root);
+                self.main_menu.available_packs = ld_assets::discover_all_packs(&self.packs_dir);
+                self.game.input_blocked = true;
+            }
             self.input.release_all();
         }
         if menu_pad.camera_toggle_requested && !menu_open {
@@ -639,9 +659,13 @@ impl XboxApp {
         let mut hud_mods_edit = self.hud_mods.clone();
         let mut camera_view_edit = self.camera_view;
         let perf_mode = self.perf_mode;
+        let game_mode = self.game.mode;
+        let resonance = self.game.stele_resonance();
+        let elapsed_secs = self.started.elapsed().as_secs_f32();
         let menu_active = self.menu_active;
         let has_entered = self.has_entered_world;
         let main_menu = &mut self.main_menu;
+        let logo_tex = self.logo_tex.as_ref();
         let skin_preview = self.skin_preview_tex.as_ref();
 
         let mut close_requested = false;
@@ -688,13 +712,19 @@ impl XboxApp {
                     has_entered,
                     &mut settings_copy,
                     &mut hud_mods_edit,
+                    game_mode,
                     perf_mode,
                     &mut season_override_edit,
                     &mut camera_view_edit,
                     &mut safe_area_pct,
                     &mut show_debug_edit,
                     &mut show_prompts_edit,
+                    logo_tex,
                     skin_preview,
+                    lore,
+                    journal,
+                    resonance,
+                    elapsed_secs,
                     stats_summary.fps,
                 );
             }
@@ -733,6 +763,32 @@ impl XboxApp {
         }
         if mm_act.save_settings {
             self.on_suspend();
+        }
+        if mm_act.save_world_now && self.has_entered_world {
+            let save = self.game.to_save();
+            if let Err(e) = ld_save::save_world(&self.save_dir, &save) {
+                log::warn!("Manual world save failed: {e}");
+            }
+        }
+        if mm_act.toggle_game_mode {
+            self.game.mode = match self.game.mode {
+                GameMode::Creative => GameMode::Survival,
+                GameMode::Survival => GameMode::Creative,
+            };
+            if self.game.mode == GameMode::Survival {
+                self.game.player.flying = false;
+            }
+        }
+        if mm_act.quit_to_title {
+            if self.has_entered_world {
+                let _ = ld_save::save_world(&self.save_dir, &self.game.to_save());
+            }
+            self.has_entered_world = false;
+            self.menu_active = true;
+            self.main_menu.page = MenuPage::Title;
+            self.main_menu.worlds = ld_save::list_worlds(&self.saves_root);
+            self.game.input_blocked = true;
+            self.input.release_all();
         }
         if mm_act.return_to_game {
             self.menu_active = false;

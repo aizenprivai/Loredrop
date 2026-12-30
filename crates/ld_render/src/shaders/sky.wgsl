@@ -1,10 +1,6 @@
-// Sky shader: one full-screen triangle drawn behind everything.
-//
-// For each pixel we rebuild the view direction from the inverse camera
-// matrix, then paint: a vertical gradient (horizon → zenith), a warm glow
-// around the sun at sunrise/sunset, stars at night, a square sun and a
-// square moon with phases. Colours come from ld_game::time (via the
-// renderer); the shapes are Loredrop's own.
+// Sky shader (v1.0.1 Enhanced Atmospheric Sky + Blocky Minecraft Clouds):
+// Full-screen triangle painting gradient sky, Mie sun glow, drifting blocky
+// clouds, crisp stars, sun halo, and phased moon.
 
 struct Camera {
     view_proj: mat4x4<f32>,
@@ -12,14 +8,10 @@ struct Camera {
     fog: vec4<f32>,
     tints: array<vec4<f32>, 2>,
     inv_view_proj: mat4x4<f32>,
-    // Linear colours. sky_zenith.w = overcast (0..1), sky_horizon.w = lightning flash (0..1),
-    // glow.w = glow strength.
     sky_zenith: vec4<f32>,
     sky_horizon: vec4<f32>,
     glow: vec4<f32>,
-    // xyz = direction toward the sun, w = star visibility.
     sun: vec4<f32>,
-    // x = moon phase (0..7), y = daylight, z = 1 if the sky is drawn, w = brightness setting 0..1.
     misc: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> cam: Camera;
@@ -31,61 +23,80 @@ struct VertexOut {
 
 @vertex
 fn vs_main(@builtin(vertex_index) i: u32) -> VertexOut {
-    // A triangle covering the whole screen: (-1,-1), (3,-1), (-1,3).
     let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
     var out: VertexOut;
-    // Depth 0 = infinitely far with reverse-Z, so terrain always covers it.
     out.clip = vec4<f32>(p, 0.0, 1.0);
     out.ndc = p;
     return out;
 }
 
-// Cheap hash of a 3D integer cell → 0..1.
 fn hash3(p: vec3<f32>) -> f32 {
     var q = fract(p * vec3<f32>(0.1031, 0.1030, 0.0973));
     q += dot(q, q.yxz + 33.33);
     return fract((q.x + q.y) * q.z);
 }
 
-// Coordinates of `dir` on a square billboard facing `center` (unit vectors).
-// Returns (u, v, facing) — u/v in units of the view cone, facing > 0 in front.
+fn hash2(p: vec2<f32>) -> f32 {
+    var q = fract(p * vec2<f32>(0.1031, 0.1030));
+    q += dot(q, q.yx + 33.33);
+    return fract((q.x + q.y) * q.x);
+}
+
 fn billboard(dir: vec3<f32>, center: vec3<f32>) -> vec3<f32> {
-    // The sun travels around the Z axis, so Z is always "sideways" on it.
     let right = vec3<f32>(0.0, 0.0, 1.0);
     let up = normalize(cross(right, center));
     let f = dot(dir, center);
     return vec3<f32>(dot(dir, right) / f, dot(dir, up) / f, f);
 }
 
+// Blocky Minecraft-style cloud density on a 2D cell grid.
+fn cloud_cell(cell: vec2<f32>) -> f32 {
+    let n1 = hash2(floor(cell * 0.25));
+    let n2 = hash2(floor(cell * 0.5) + vec2<f32>(17.0, 31.0));
+    let n3 = hash2(cell + vec2<f32>(53.0, 11.0));
+    let v = n1 * 0.55 + n2 * 0.30 + n3 * 0.15;
+    return step(0.56, v);
+}
+
+fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
+    let a = 2.51;
+    let b = 0.03;
+    let c = 2.43;
+    let d = 0.59;
+    let e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    // Point on the near plane → direction from the camera (at the origin).
     let near = cam.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
     let dir = normalize(near.xyz / near.w);
-    let sun_dir = cam.sun.xyz;
+    let sun_dir = normalize(cam.sun.xyz + vec3<f32>(0.0001));
 
-    // Gradient: horizon colour near and below the horizon, zenith colour above.
+    // Rich vertical atmospheric sky gradient
     let up = dir.y;
-    var c = mix(cam.sky_horizon.rgb, cam.sky_zenith.rgb, smoothstep(0.0, 0.55, up));
-    // Below the horizon the "void" is darker, like Minecraft's lower sky.
-    c = mix(c, cam.sky_horizon.rgb * 0.45, smoothstep(0.0, -0.35, up));
+    var c = mix(cam.sky_horizon.rgb, cam.sky_zenith.rgb, smoothstep(0.0, 0.52, up));
+    c = mix(c, cam.sky_horizon.rgb * 0.42, smoothstep(0.0, -0.35, up));
 
-    // Sunrise/sunset glow: strongest toward the sun, along the horizon.
-    let toward_sun = max(dot(normalize(vec3<f32>(dir.x, 0.0, dir.z) + vec3<f32>(0.0001, 0.0, 0.0)),
-                             normalize(vec3<f32>(sun_dir.x, 0.0, sun_dir.z) + vec3<f32>(0.0001, 0.0, 0.0))), 0.0);
-    let band = 1.0 - smoothstep(0.0, 0.45, abs(up - 0.05));
-    let glow = cam.glow.w * pow(toward_sun, 3.0) * band;
-    c = mix(c, cam.glow.rgb, clamp(glow, 0.0, 1.0) * 0.85);
+    // Sunrise/sunset glow + warm daytime Mie halo around the sun
+    let toward_sun = max(
+        dot(
+            normalize(vec3<f32>(dir.x, 0.0, dir.z) + vec3<f32>(0.0001, 0.0, 0.0)),
+            normalize(vec3<f32>(sun_dir.x, 0.0, sun_dir.z) + vec3<f32>(0.0001, 0.0, 0.0)),
+        ),
+        0.0,
+    );
+    let band = 1.0 - smoothstep(0.0, 0.48, abs(up - 0.04));
+    let glow = cam.glow.w * pow(toward_sun, 2.5) * band;
+    c = mix(c, cam.glow.rgb, clamp(glow, 0.0, 1.0) * 0.88);
 
-    // Stars: a sparse grid of bright points on a cube around the camera.
+    // Stars at night
     let stars = cam.sun.w;
     if (stars > 0.0 && up > -0.1) {
-        // Project onto a cube, split into cells; a few cells hold one tiny
-        // star at a random spot inside the cell.
         let m = max(abs(dir.x), max(abs(dir.y), abs(dir.z)));
         let q = dir / m * 160.0;
         let cell = floor(q);
-        if (hash3(cell) > 0.993) {
+        if (hash3(cell) > 0.992) {
             let center = vec3<f32>(hash3(cell + 1.0), hash3(cell + 2.0), hash3(cell + 3.0)) * 0.6 + 0.2;
             let d = length(q - cell - center);
             let twinkle = 0.5 + 0.5 * hash3(cell + 7.0);
@@ -94,53 +105,68 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // Overcast cloud cover dims the sun and moon (0 = clear, 1 = fully overcast).
     let clear_sky = 1.0 - clamp(cam.sky_zenith.w, 0.0, 1.0);
 
-    // The sun: a bright square with a soft halo.
+    // Sun with soft golden atmospheric bloom
     let s = billboard(dir, sun_dir);
     if (s.z > 0.0 && clear_sky > 0.01) {
         let d = max(abs(s.x), abs(s.y));
-        let core = 1.0 - step(0.075, d);
-        let halo = (1.0 - smoothstep(0.075, 0.35, d)) * 0.35;
-        c = c + (vec3<f32>(1.0, 0.92, 0.7) * halo + vec3<f32>(1.0, 0.97, 0.85) * core * 3.0) * clear_sky;
+        let core = 1.0 - step(0.072, d);
+        let halo = (1.0 - smoothstep(0.072, 0.42, d)) * 0.45;
+        c += (vec3<f32>(1.0, 0.90, 0.66) * halo + vec3<f32>(1.0, 0.97, 0.88) * core * 3.2) * clear_sky;
     }
 
-    // The moon: a pale square opposite the sun, lit according to its phase.
+    // Moon with phases and subtle craters
     let mdir = -sun_dir;
     let mb = billboard(dir, mdir);
     if (mb.z > 0.0 && clear_sky > 0.01) {
         let half_size = 0.055;
         if (max(abs(mb.x), abs(mb.y)) < half_size) {
-            let x = mb.x / half_size; // −1..1 across the face
+            let x = mb.x / half_size;
             let a = cam.misc.x / 8.0 * 6.2831853;
-            // 0 = full; the terminator sweeps across through the month.
             var lit = true;
             if (a <= 3.1415927) {
                 lit = x > -cos(a);
             } else {
                 lit = x < cos(a);
             }
-            // Faint grey craters (fixed pattern) on the lit part.
             let crater = hash3(floor(vec3<f32>(mb.xy / half_size * 4.0, 3.0))) > 0.7;
-            var moon = vec3<f32>(0.85, 0.87, 0.95);
+            var moon = vec3<f32>(0.86, 0.89, 0.97);
             if (crater) {
-                moon *= 0.8;
+                moon *= 0.80;
             }
             if (lit) {
                 c = mix(c, moon, clear_sky);
             } else {
-                c = mix(c, c * 0.6, clear_sky); // the dark part hides stars
+                c = mix(c, c * 0.55, clear_sky);
             }
         }
     }
 
-    // Brief lightning sheet illumination across the upper clouds.
+    // Crisp blocky Minecraft clouds floating high in the sky
+    if (up > 0.035) {
+        let plane = dir.xz / up * 6.5;
+        let cell = floor(plane);
+        let here = cloud_cell(cell);
+        if (here > 0.5) {
+            // Simple pseudo-3D underside shadow by checking neighbor toward sun
+            let sun_step = step(0.5, cloud_cell(cell + sign(sun_dir.xz + vec2<f32>(0.001))));
+            let shade = mix(0.84, 1.0, sun_step);
+            let day_col = mix(vec3<f32>(0.24, 0.28, 0.38), vec3<f32>(0.98, 0.98, 1.0), cam.misc.y);
+            let warm_col = mix(day_col, cam.glow.rgb * 1.15, clamp(cam.glow.w * 0.65, 0.0, 0.65));
+            let overcast_tint = mix(warm_col, vec3<f32>(0.42, 0.45, 0.52), clamp(cam.sky_zenith.w * 0.7, 0.0, 0.7));
+            let fade = smoothstep(0.035, 0.24, up) * 0.84;
+            c = mix(c, overcast_tint * shade, fade);
+        }
+    }
+
+    // Lightning flash across clouds
     let flash = clamp(cam.sky_horizon.w, 0.0, 1.0);
     if (flash > 0.001 && up > -0.05) {
         c += vec3<f32>(0.35, 0.40, 0.55) * flash * smoothstep(-0.05, 0.55, up);
     }
 
+    c = aces_tonemap(c * 1.12);
     if (cam.fog.w > 0.5) {
         c = pow(c, vec3<f32>(1.0 / 2.2));
     }

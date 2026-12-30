@@ -112,6 +112,35 @@ pub struct Game {
     pending_saved_blocks: Vec<(ld_core::coords::BlockPos, ld_world::BlockId)>,
 }
 
+/// Ancient progression blessings awakened by discovering lore steles.
+#[derive(Debug, Clone, Copy)]
+pub struct SteleResonance {
+    pub discovered: usize,
+    pub total: usize,
+    pub title: &'static str,
+    pub mining_mult: f32,
+    pub melee_mult: f32,
+    pub summary: &'static str,
+}
+
+impl Game {
+    /// Computes the active Stele Resonance blessing from the player's journal.
+    pub fn stele_resonance(&self) -> SteleResonance {
+        let n = self.journal.len();
+        let total = self.lore.fragments.len().max(1);
+        let (title, mining_mult, melee_mult, summary) = match n {
+            0 => ("Unawakened Wayfarer", 1.0, 1.0, "Find ancient steles in ruins to awaken the Loom."),
+            1..=2 => ("Wayfarer's Spark", 1.10, 1.0, "+10% Mining Speed"),
+            3..=5 => ("Mason's Grip", 1.20, 1.15, "+20% Mining Speed · +15% Melee Damage"),
+            6..=9 => ("Ember Ward", 1.25, 1.20, "+25% Mining Speed · +20% Melee Damage"),
+            10..=13 => ("Sight of the Loom", 1.35, 1.25, "+35% Mining Speed · +25% Melee Damage"),
+            14..=17 => ("Hollow's Bane", 1.42, 1.35, "+42% Mining Speed · +35% Melee Damage"),
+            _ => ("Master of the Chronicle", 1.50, 1.40, "+50% Mining Speed · +40% Melee Damage"),
+        };
+        SteleResonance { discovered: n, total, title, mining_mult, melee_mult, summary }
+    }
+}
+
 impl Game {
     pub fn new(
         world: World,

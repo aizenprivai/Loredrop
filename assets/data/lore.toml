@@ -1,19 +1,12 @@
-# Loredrop lore fragments — DRAFT (Phase 4)
+# Loredrop — The Chronicle of the Hollow & the Sunken Loom (v1.0.1)
 #
-# Story outline approved by the director (GDD §3.5): a civilisation of master
-# builders opened the burning realm, then reached the silent final realm,
-# where something changed them into the hollow wanderers that roam at night.
-# Some hid their knowledge in ruins as tablets — these fragments.
+# Eighteen ancient lore steles spanning three eras of the world:
+#   golden    — Surface ruins & highland arches (The Age of the Singing Stone)
+#   expansion — Desert halls & sunken towers    (The Crucible of Ember & Tide)
+#   deep      — Deepslate vaults & abyssal halls (The Unmaking & the Patient Dark)
 #
-# Names are PLACEHOLDERS until the director chooses them. Text uses {tags}
-# that are replaced from [names], so renaming is a one-line change here.
-#
-# Eras decide which ruins hold a fragment:
-#   golden    — surface ruins            (the age of building)
-#   expansion — desert halls, sunken towers (the gateways and the burning realm)
-#   deep      — deep vaults in deepslate (what they became)
-#
-# Tablets can be read once interaction exists (Phase 5).
+# Discovering steles awakens Stele Resonance perks in-game and unlocks full
+# chapters inside the Lore Codex.
 
 [names]
 builders = "the Builders"
@@ -22,51 +15,83 @@ final_realm = "the Silent Realm"
 wanderers = "the Hollow"
 awakened = "the One Below the Stars"
 material = "emberstone"
+architect = "High Architect Vaelen"
+scribe = "Mira of the Seventh Arch"
+
+# --- ERA I: THE AGE OF THE SINGING STONE (golden) ---------------------------
 
 [[fragment]]
 era = "golden"
-text = "We raised our halls from the bones of the hills, and the hills did not mind. Every stone was laid by hand, and every hand was proud."
+text = "[Stele I — The First Hum] Before the first wall was laid, {builders} pressed their palms to the bedrock and heard it hum. They called that pulse the Loom, and swore that every block cut in rhythm with it would outlast the sun."
 
 [[fragment]]
 era = "golden"
-text = "The roads of {builders} ran from the ice to the sand. A traveller could walk a whole season and never leave a street."
+text = "[Stele II — Roads of the Sun] The grand roads of {builders} ran unbroken from the frost-crags to the salt dunes. A traveller could walk a full turning of the seasons and never step off dressed stone, guided by lantern-posts that never rusted."
 
 [[fragment]]
 era = "golden"
-text = "Our elders said there was no shape the world could not be given. We believed them. We were right, for a time."
+text = "[Stele III — The Seven Anchors] Because stone remembers what flesh forgets, our elders raised seven Anchor Steles across the high ridges. Each stele held a fraction of our craft so that even if a tower fell, the blueprint would endure."
 
 [[fragment]]
 era = "golden"
-text = "Those who would not build left for the river valleys and lived simply. We pitied them. Now I envy them."
+text = "[Stele IV — The Riverfolk's Departure] Those who refused the Stone-Oath packed cedar boats and drifted down the green valleys to live without towers. We pitied them for choosing wood and thatch. Standing in these quiet ruins, I envy every one of them."
+
+[[fragment]]
+era = "golden"
+text = "[Stele V — The Star-Glass of Low Harbour] At the eastern cape, {architect} raised a lighthouse of cut quartz to measure the drift of the moon. On the solstice of the hundredth year, the lens caught a shadow moving behind the stars—not a cloud, but a seam."
+
+[[fragment]]
+era = "golden"
+text = "[Stele VI — Pride of the Chisel] Our elders boasted there was no shape the world could not be bent into, no mountain too steep to square, no sea too deep to bridge. We believed them. For three centuries, the world let us believe."
+
+# --- ERA II: THE CRUCIBLE OF EMBER & TIDE (expansion) -----------------------
 
 [[fragment]]
 era = "expansion"
-text = "Beneath the desert we found a door that was not a door — a frame of stone that showed fire on its far side. We named the place beyond it {fire_realm}."
+text = "[Stele VII — The Cinder Door] Beneath the red dunes, quarry-teams struck an archway of glass-black stone that was warm even in winter. Through its frame burned a sky without a sun. {architect} named the expanse beyond it {fire_realm}."
 
 [[fragment]]
 era = "expansion"
-text = "From {fire_realm} we carried {material}. It does not dull, it does not break, and it is warm to the touch, always."
+text = "[Stele VIII — The Harvest of Emberstone] From {fire_realm} we hauled {material}—an ore that never dulls, never shatters, and hums like a living coal in the palm. Forged into picks and blades, it sliced deepslate as easily as wet clay."
 
 [[fragment]]
 era = "expansion"
-text = "The sea took the tower at Low Harbour in a single night. We said it was the tide. The tide had never done that before."
+text = "[Stele IX — The Night the Sea Rose] Three moons after the fourth furnace was lit with {material}, the tide swallowed the Star-Tower at Low Harbour in a single breath. The Council called it a storm surge. There was no wind that night."
 
 [[fragment]]
 era = "expansion"
-text = "With {material} our tools could cut anything. And so the council asked: what lies past the fire? What is the farthest place?"
+text = "[Stele X — The Whisper in the Kilns] Smiths who worked {material} past midnight began carving the same spiral mark into every brick, though none remembered choosing it. When asked why, they said the stone felt lighter when the spiral was facing down."
+
+[[fragment]]
+era = "expansion"
+text = "[Stele XI — The Second Question] With {material} our tools could split the roots of the world. So {architect} stood before the Council and asked the fatal question: if fire lies beneath the sand, what waits past the fire? What is the farthest room?"
+
+[[fragment]]
+era = "expansion"
+text = "[Stele XII — The Sinking of the Loom] To open the second gate, we drained the resonance from five of the seven Anchor Steles. The grass around the desert halls turned ash-pale overnight, and the birds stopped nesting on our roofs."
+
+# --- ERA III: THE UNMAKING & THE PATIENT DARK (deep) ------------------------
 
 [[fragment]]
 era = "deep"
-text = "Those who returned from {final_realm} do not speak. They stand in the dark and move stones from place to place, as if building something only they can see."
+text = "[Stele XIII — The Threshold of Silence] Twelve surveyors stepped into {final_realm}. Eleven walked back out before dawn. None of them spoke, none of them slept, and their shadows pointed away from the torches instead of toward the walls."
 
 [[fragment]]
 era = "deep"
-text = "We call them {wanderers} now, though they were our sisters and brothers. They do not like to be looked at. I think they remember."
+text = "[Stele XIV — The Hollow] We call them {wanderers} now, though they were our sisters and brothers. They roam the dark lifting solitary blocks of earth and stone, forever trying to assemble a monument whose shape vanished from their minds."
 
 [[fragment]]
 era = "deep"
-text = "Something waits in {final_realm}. We woke it by reaching for it. It is not angry. It is patient. That is worse."
+text = "[Stele XV — The Gaze] Do not meet the eyes of {wanderers}. {scribe} discovered why they rage when seen: in another's gaze they catch a brief reflection of the faces they used to wear, and the memory burns them."
 
 [[fragment]]
 era = "deep"
-text = "If you are reading this, you are not one of us, and you are not one of them. Follow the old roads. Find the gateways. End what we began."
+text = "[Stele XVI — The Patient Dark] Something waits in {final_realm}—{awakened}. We did not conquer it; we merely knocked on its door. It is not furious. It does not hurry. It has all the time left in the bedrock, and that is far worse."
+
+[[fragment]]
+era = "deep"
+text = "[Stele XVII — Mira's Seal] I am {scribe}, last keeper of the Vault. Before my voice thins into silence, I have bound what remains of the Loom's blessing into these steles. Gather them, Wayfarer—each tablet you read restores a shard of the Builders' strength."
+
+[[fragment]]
+era = "deep"
+text = "[Stele XVIII — The Final Charge] If you can read these words, you are neither of our fallen Council nor of {wanderers}. Follow the broken roads. Awaken the steles. Carry the fire we misused into the dark, and end what {builders} began."

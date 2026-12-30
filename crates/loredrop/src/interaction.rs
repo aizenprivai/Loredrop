@@ -119,6 +119,10 @@ impl Game {
             let (era, index) = self.tablet_fragment(hit.pos);
             if !self.journal.iter().any(|(e, i)| *e == era && *i == index) {
                 self.journal.push((era.clone(), index));
+                // Stele Resonance surge: discovering a new stele restores vitality & rings a chime!
+                self.stats.health = (self.stats.health + 4.0).min(20.0);
+                self.stats.food = (self.stats.food + 4).min(20);
+                self.sound_events.push(ld_audio::SoundEvent::MusicNote { freq_hz: 523.25, gain: 0.45 });
             }
             self.open_request = Some(crate::screens::Screen::Tablet { era, index });
             return true;
@@ -167,9 +171,10 @@ impl Game {
             sprinting: self.player.sprinting,
         };
         let hit = ld_game::combat::compute_hit(base, weapon, ctx);
+        let res = self.stele_resonance();
         let knockback = if self.player.sprinting && ctx.strength > 0.9 { 0.9 } else { 0.4 };
         let from = self.player.pos;
-        if self.mobs.hurt(index, hit.damage, from, knockback) {
+        if self.mobs.hurt(index, hit.damage * res.melee_mult, from, knockback) {
             if hit.sweep {
                 let center = self.mobs.list[index].pos;
                 for j in 0..self.mobs.list.len() {
@@ -356,6 +361,7 @@ impl Game {
             self.breaking = None; // unbreakable
             return;
         };
+        per_tick *= self.stele_resonance().mining_mult;
         if self.player.fluid == ld_physics::player::Fluid::Water && per_tick < 1.0 {
             per_tick /= 5.0; // mining under water is 5× slower (Minecraft)
         }
