@@ -76,6 +76,10 @@ pub struct MenuGamepadOutput {
     pub pause_requested: bool,
     /// True on the frame the View (Back) button is pressed while in-world (cycles F5 3rd-person camera).
     pub camera_toggle_requested: bool,
+    /// Smooth 360° analog left-stick movement (+1 forward, -1 backward).
+    pub move_forward: f32,
+    /// Smooth 360° analog left-stick strafe (+1 left, -1 right, Minecraft convention).
+    pub move_strafe: f32,
 }
 
 /// Tracks previous controller state to emit clean edge-triggered actions and
@@ -184,7 +188,10 @@ impl GamepadDriver {
             menu_out.close_requested =
                 (snap.b && !self.prev.b) || (snap.menu && !self.prev.menu) || (snap.y && !self.prev.y);
         } else {
-            // In-world controls: feed Loredrop's InputState directly.
+            // Smooth 360° analog movement (fixes 4-way snapping & enables smooth diagonals!)
+            menu_out.move_forward = ly;
+            menu_out.move_strafe = -lx;
+            // Also feed digital bindings for tests & sprint triggers.
             let b = &self.bindings;
             input.handle_input(b, "PadMoveForward", ly > 0.15);
             input.handle_input(b, "PadMoveBackward", ly < -0.15);

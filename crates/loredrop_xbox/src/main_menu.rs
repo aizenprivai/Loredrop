@@ -67,11 +67,13 @@ pub enum MenuPage {
     Title,
     Pause,
     Worlds,
+    CreateWorld,
     Mods,
     ResourcePacks,
     Skin,
     Codex,
     Options,
+    VideoSettings,
 }
 
 /// Active tab inside the Resource Packs screen.
@@ -93,6 +95,7 @@ pub struct MainMenuState {
     pub new_world_name: String,
     pub new_world_seed: String,
     pub new_world_creative: bool,
+    pub create_world_tab: usize,
     pub available_packs: Vec<ResourcePackInfo>,
     pub selected_packs: Vec<PathBuf>,
     pub pack_icons: HashMap<PathBuf, TextureHandle>,
@@ -121,6 +124,7 @@ impl Default for MainMenuState {
             new_world_name: "New World".into(),
             new_world_seed: String::new(),
             new_world_creative: false,
+            create_world_tab: 0,
             available_packs: Vec::new(),
             selected_packs: Vec::new(),
             pack_icons: HashMap::new(),
@@ -448,6 +452,7 @@ pub fn draw_main_menu(
         MenuPage::Title => draw_title(ctx, st, logo_tex, elapsed_secs, slide_y, &mut act),
         MenuPage::Pause => draw_pause(ctx, st, mode, resonance, fps_now, slide_y, &mut act),
         MenuPage::Worlds => draw_worlds(ctx, st, in_game_overlay, &mut act),
+        MenuPage::CreateWorld => draw_create_world(ctx, st, season_override, &mut act),
         MenuPage::Mods => draw_mods(ctx, st, in_game_overlay, hud_mods, fresh_animations),
         MenuPage::ResourcePacks => draw_resource_packs(ctx, st, in_game_overlay, &mut act),
         MenuPage::Skin => draw_skin(ctx, st, in_game_overlay, camera_view, skin_preview_tex, &mut act),
@@ -456,6 +461,13 @@ pub fn draw_main_menu(
             ctx,
             st,
             in_game_overlay,
+            settings,
+            fps_now,
+            &mut act,
+        ),
+        MenuPage::VideoSettings => draw_video_settings(
+            ctx,
+            st,
             settings,
             perf_mode,
             season_override,
@@ -814,16 +826,20 @@ fn draw_worlds(ctx: &egui::Context, st: &mut MainMenuState, in_game: bool, act: 
                     && let Some(w) = st.worlds.get(idx)
                 {
                     let dir = w.dir.clone();
-                    if mc_button(ui, "Play Selected World", 180.0, 28.0).clicked() {
+                    if mc_button(ui, "Play Selected World", 160.0, 28.0).clicked() {
                         act.play_world = Some(dir.clone());
                     }
-                    if mc_button(ui, "Delete", 100.0, 28.0).clicked() {
+                    if mc_button(ui, "Delete", 74.0, 28.0).clicked() {
                         act.delete_world = Some(dir);
                     }
                 } else {
-                    let _ = mc_button(ui, "Select a World", 288.0, 28.0);
+                    let _ = mc_button(ui, "Select a World", 242.0, 28.0);
                 }
-                if mc_button(ui, "Cancel", 190.0, 28.0).clicked() {
+                if mc_button(ui, "Create New World", 148.0, 28.0).clicked() {
+                    st.create_world_tab = 0;
+                    st.page = MenuPage::CreateWorld;
+                }
+                if mc_button(ui, "Cancel", 90.0, 28.0).clicked() {
                     st.page = back_page;
                 }
             });
@@ -1275,21 +1291,106 @@ fn draw_codex(
 }
 
 // ---------------------------------------------------------------------------
-// 8. OPTIONS SCREEN (100% Minecraft Java 2-Column Stone Buttons & Sliders!)
+// 3B. EXACT MINECRAFT JAVA EDITION "CREATE NEW WORLD" (Game | World | More)
 // ---------------------------------------------------------------------------
 
-#[allow(clippy::too_many_arguments)]
+fn draw_create_world(
+    ctx: &egui::Context,
+    st: &mut MainMenuState,
+    season_override: &mut Option<Season>,
+    act: &mut MainMenuAction,
+) {
+    let (body, footer) = paint_mc_subscreen_chrome(ctx, "Create New World", None);
+
+    egui::Area::new(egui::Id::unique("mc_create_world_body"))
+        .fixed_pos(Pos2::new(body.center().x - 165.0, body.top() + 14.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            // Exact Minecraft Java 3-tab header: [ Game ] [ World ] [ More ]
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                for (idx, name) in ["Game", "World", "More"].iter().enumerate() {
+                    let lbl = if st.create_world_tab == idx { format!("[ {name} ]") } else { (*name).to_string() };
+                    if mc_button(ui, &lbl, 106.0, 26.0).clicked() {
+                        st.create_world_tab = idx;
+                    }
+                }
+            });
+            ui.add_space(16.0);
+
+            match st.create_world_tab {
+                0 => {
+                    // Tab 1: Game
+                    ui.label(RichText::new("World Name").size(13.0).color(Color32::from_gray(215)));
+                    ui.add_sized([330.0, 28.0], egui::TextEdit::singleline(&mut st.new_world_name));
+                    ui.add_space(12.0);
+                    let gm = if st.new_world_creative { "Game Mode: Creative" } else { "Game Mode: Survival" };
+                    if mc_button(ui, gm, 330.0, 28.0).clicked() {
+                        st.new_world_creative = !st.new_world_creative;
+                    }
+                    ui.add_space(8.0);
+                    let _ = mc_button(ui, "Difficulty: Normal", 330.0, 28.0);
+                }
+                1 => {
+                    // Tab 2: World
+                    ui.label(RichText::new("Seed for the World Generator").size(13.0).color(Color32::from_gray(215)));
+                    ui.add_sized([330.0, 28.0], egui::TextEdit::singleline(&mut st.new_world_seed));
+                    ui.add_space(12.0);
+                    let s_lbl = match season_override {
+                        None => "Starting Season: Auto".to_string(),
+                        Some(s) => format!("Starting Season: {}", s.display_name()),
+                    };
+                    if mc_button(ui, &s_lbl, 330.0, 28.0).clicked() {
+                        *season_override = match season_override {
+                            None => Some(Season::Spring),
+                            Some(Season::Spring) => Some(Season::Summer),
+                            Some(Season::Summer) => Some(Season::Autumn),
+                            Some(Season::Autumn) => Some(Season::Winter),
+                            Some(Season::Winter) => None,
+                        };
+                    }
+                    ui.add_space(8.0);
+                    let _ = mc_button(ui, "World Type: Default (Loredrop Overworld)", 330.0, 28.0);
+                }
+                _ => {
+                    // Tab 3: More
+                    if mc_button(ui, "Resource Packs & Modrinth...", 330.0, 28.0).clicked() {
+                        st.page = MenuPage::ResourcePacks;
+                    }
+                    ui.add_space(8.0);
+                    if mc_button(ui, "Client Mods & HUD...", 330.0, 28.0).clicked() {
+                        st.page = MenuPage::Mods;
+                    }
+                }
+            }
+        });
+
+    egui::Area::new(egui::Id::unique("mc_create_world_footer"))
+        .fixed_pos(Pos2::new(footer.center().x - 170.0, footer.center().y - 14.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if mc_button(ui, "Create New World", 170.0, 28.0).clicked() {
+                    let seed = st.new_world_seed.trim().parse::<i64>().ok().map(|s| s as u64);
+                    act.create_world = Some((st.new_world_name.clone(), seed, st.new_world_creative));
+                }
+                if mc_button(ui, "Cancel", 162.0, 28.0).clicked() {
+                    st.page = MenuPage::Worlds;
+                }
+            });
+        });
+}
+
+// ---------------------------------------------------------------------------
+// 8. EXACT MINECRAFT JAVA EDITION OPTIONS SCREEN (Top FOV + 2-Column Submenus)
+// ---------------------------------------------------------------------------
+
 fn draw_options(
     ctx: &egui::Context,
     st: &mut MainMenuState,
     in_game: bool,
     settings: &mut Settings,
-    perf_mode: PerfMode,
-    season_override: &mut Option<Season>,
-    view_bobbing: &mut bool,
-    safe_area_pct: &mut f32,
-    show_debug: &mut bool,
-    show_prompts: &mut bool,
     fps_now: u32,
     act: &mut MainMenuAction,
 ) {
@@ -1303,23 +1404,101 @@ fn draw_options(
             let bw = 240.0;
             let bh = 28.0;
 
-            // Row 1: FOV + Render Distance (Minecraft Stone Sliders!)
+            // Exact Minecraft Java Top Row: FOV Slider + Sensitivity Slider
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let fov_lbl = format!("FOV: {:.0}", settings.graphics.fov);
                 mc_slider_f32(ui, &fov_lbl, &mut settings.graphics.fov, 60.0, 110.0, bw);
+                let mut sens = settings.controls.mouse_sensitivity as f32;
+                let s_lbl = format!("Sensitivity: {}%", settings.controls.mouse_sensitivity);
+                if mc_slider_f32(ui, &s_lbl, &mut sens, 25.0, 250.0, bw) {
+                    settings.controls.mouse_sensitivity = sens.round() as u32;
+                }
+            });
+            ui.add_space(12.0);
+
+            // Row 1: Skin Customization... | Video Settings...
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if mc_button(ui, "Skin Customization...", bw, bh).clicked() {
+                    st.page = MenuPage::Skin;
+                }
+                if mc_button(ui, "Video Settings...", bw, bh).clicked() {
+                    st.page = MenuPage::VideoSettings;
+                }
+            });
+            ui.add_space(6.0);
+
+            // Row 2: Resource Packs... | Mods...
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if mc_button(ui, "Resource Packs...", bw, bh).clicked() {
+                    st.page = MenuPage::ResourcePacks;
+                }
+                if mc_button(ui, "Mods & HUD...", bw, bh).clicked() {
+                    st.page = MenuPage::Mods;
+                }
+            });
+            ui.add_space(6.0);
+
+            // Row 3: Lore Codex... | Save Settings
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if mc_button(ui, "Lore Codex...", bw, bh).clicked() {
+                    st.page = MenuPage::Codex;
+                }
+                if mc_button(ui, "Save Settings", bw, bh).clicked() {
+                    act.save_settings = true;
+                }
+            });
+        });
+
+    egui::Area::new(egui::Id::unique("mc_options_footer"))
+        .fixed_pos(Pos2::new(footer.center().x - 100.0, footer.center().y - 14.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            if mc_button(ui, "Done", 200.0, 28.0).clicked() {
+                act.save_settings = true;
+                st.page = back_page;
+            }
+        });
+}
+
+// ---------------------------------------------------------------------------
+// 9. EXACT MINECRAFT JAVA EDITION VIDEO SETTINGS SCREEN
+// ---------------------------------------------------------------------------
+
+#[allow(clippy::too_many_arguments)]
+fn draw_video_settings(
+    ctx: &egui::Context,
+    st: &mut MainMenuState,
+    settings: &mut Settings,
+    perf_mode: PerfMode,
+    season_override: &mut Option<Season>,
+    view_bobbing: &mut bool,
+    safe_area_pct: &mut f32,
+    show_debug: &mut bool,
+    show_prompts: &mut bool,
+    fps_now: u32,
+    act: &mut MainMenuAction,
+) {
+    let (body, footer) = paint_mc_subscreen_chrome(ctx, "Video Settings", Some(&format!("Live: {fps_now} FPS · DirectX 12")));
+
+    egui::Area::new(egui::Id::unique("mc_video_body"))
+        .fixed_pos(Pos2::new(body.center().x - 244.0, body.top() + 16.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            let bw = 240.0;
+            let bh = 28.0;
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
                 let mut rd = settings.graphics.render_distance as f32;
                 let rd_lbl = format!("Render Distance: {} chunks", settings.graphics.render_distance);
                 if mc_slider_f32(ui, &rd_lbl, &mut rd, 4.0, 16.0, bw) {
                     settings.graphics.render_distance = rd.round() as u32;
                 }
-            });
-            ui.add_space(6.0);
-
-            // Row 2: Frame Rate + Season
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if mc_button(ui, &format!("Frame Rate: {}", perf_mode.label()), bw, bh).clicked() {
+                if mc_button(ui, &format!("Max Framerate: {}", perf_mode.label()), bw, bh).clicked() {
                     let next = match perf_mode {
                         PerfMode::Fps120 => PerfMode::Vsync,
                         PerfMode::Vsync => PerfMode::Uncapped,
@@ -1327,6 +1506,24 @@ fn draw_options(
                     };
                     act.perf_mode_changed = Some(next);
                 }
+            });
+            ui.add_space(6.0);
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if mc_button(ui, &format!("View Bobbing: {}", if *view_bobbing { "ON" } else { "OFF" }), bw, bh).clicked() {
+                    *view_bobbing = !*view_bobbing;
+                }
+                if mc_button(ui, &format!("Atmospheric Fog: {}", if settings.graphics.fog { "ON" } else { "OFF" }), bw, bh).clicked() {
+                    settings.graphics.fog = !settings.graphics.fog;
+                }
+            });
+            ui.add_space(6.0);
+
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let safe_lbl = format!("TV Safe Area: {:.1}%", *safe_area_pct);
+                mc_slider_f32(ui, &safe_lbl, safe_area_pct, 0.0, 8.0, bw);
                 let s_lbl = match season_override {
                     None => "Season: Auto".to_string(),
                     Some(s) => format!("Season: {}", s.display_name()),
@@ -1343,32 +1540,17 @@ fn draw_options(
             });
             ui.add_space(6.0);
 
-            // Row 3: Sensitivity + TV Safe Area (Minecraft Stone Sliders!)
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let mut sens = settings.controls.mouse_sensitivity as f32;
-                let s_lbl = format!("Sensitivity: {}%", settings.controls.mouse_sensitivity);
-                if mc_slider_f32(ui, &s_lbl, &mut sens, 25.0, 250.0, bw) {
-                    settings.controls.mouse_sensitivity = sens.round() as u32;
+                const SHADERS: [&str; 4] = ["Atmospheric", "Vanilla Classic", "Hollow Moody", "Vibrant Sunset"];
+                let sname = SHADERS[st.shader_preset % SHADERS.len()];
+                if mc_button(ui, &format!("Shader: {sname}"), bw, bh).clicked() {
+                    st.shader_preset = (st.shader_preset + 1) % SHADERS.len();
                 }
-                let safe_lbl = format!("TV Safe Area: {:.1}%", *safe_area_pct);
-                mc_slider_f32(ui, &safe_lbl, safe_area_pct, 0.0, 8.0, bw);
+                let _ = mc_button(ui, &format!("Iris Shaderpacks: {}", st.shaderpacks.len()), bw, bh);
             });
             ui.add_space(6.0);
 
-            // Row 4: View Bobbing + Fog
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if mc_button(ui, &format!("View Bobbing: {}", if *view_bobbing { "ON" } else { "OFF" }), bw, bh).clicked() {
-                    *view_bobbing = !*view_bobbing;
-                }
-                if mc_button(ui, &format!("Atmospheric Fog: {}", if settings.graphics.fog { "ON" } else { "OFF" }), bw, bh).clicked() {
-                    settings.graphics.fog = !settings.graphics.fog;
-                }
-            });
-            ui.add_space(6.0);
-
-            // Row 5: Debug F3 + Controller Prompts
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if mc_button(ui, &format!("Debug Overlay (F3): {}", if *show_debug { "ON" } else { "OFF" }), bw, bh).clicked() {
@@ -1378,33 +1560,14 @@ fn draw_options(
                     *show_prompts = !*show_prompts;
                 }
             });
-            ui.add_space(6.0);
-
-            // Row 6 (Phase 14): Shader Preset + Iris Shaderpacks count
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                const SHADERS: [&str; 4] = ["Atmospheric", "Vanilla Classic", "Hollow Moody", "Vibrant Sunset"];
-                let sname = SHADERS[st.shader_preset % SHADERS.len()];
-                if mc_button(ui, &format!("Shader: {sname}"), bw, bh).clicked() {
-                    st.shader_preset = (st.shader_preset + 1) % SHADERS.len();
-                }
-                let sp_lbl = format!("Iris Shaderpacks: {}", st.shaderpacks.len());
-                let _ = mc_button(ui, &sp_lbl, bw, bh);
-            });
         });
 
-    egui::Area::new(egui::Id::unique("mc_options_footer"))
-        .fixed_pos(Pos2::new(footer.center().x - 194.0, footer.center().y - 14.0))
+    egui::Area::new(egui::Id::unique("mc_video_footer"))
+        .fixed_pos(Pos2::new(footer.center().x - 100.0, footer.center().y - 14.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if mc_button(ui, "Save Settings", 180.0, 28.0).clicked() {
-                    act.save_settings = true;
-                }
-                if mc_button(ui, "Done", 200.0, 28.0).clicked() {
-                    st.page = back_page;
-                }
-            });
+            if mc_button(ui, "Done", 200.0, 28.0).clicked() {
+                st.page = MenuPage::Options;
+            }
         });
 }

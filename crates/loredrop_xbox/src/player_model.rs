@@ -102,7 +102,36 @@ fn push_quad(
     out.extend_from_slice(&[v[0], v[1], v[2], v[0], v[2], v[3]]);
 }
 
-/// Emits an oriented textured 3D box into `out`.
+/// Emits an oriented textured 3D box with per-face UV rectangles
+/// (order: East +X, West -X, Up +Y, Down -Y, South +Z front, North -Z back).
+#[allow(clippy::too_many_arguments)]
+fn emit_box_faces(
+    out: &mut Vec<EntityVertex>,
+    origin: Vec3,
+    rot: Mat3,
+    half: Vec3,
+    face_uvs: [([f32; 2], [f32; 2]); 6],
+    layers: [u32; 6],
+    tints: [u32; 6],
+    light: u8,
+) {
+    let xform = |p: Vec3| origin + rot * p;
+    let (hx, hy, hz) = (half.x, half.y, half.z);
+    let faces: [([Vec3; 4], f32, usize); 6] = [
+        ([Vec3::new(hx, -hy, hz), Vec3::new(hx, -hy, -hz), Vec3::new(hx, hy, -hz), Vec3::new(hx, hy, hz)], 0.78, 0),
+        ([Vec3::new(-hx, -hy, -hz), Vec3::new(-hx, -hy, hz), Vec3::new(-hx, hy, hz), Vec3::new(-hx, hy, -hz)], 0.78, 1),
+        ([Vec3::new(-hx, hy, hz), Vec3::new(hx, hy, hz), Vec3::new(hx, hy, -hz), Vec3::new(-hx, hy, -hz)], 1.0, 2),
+        ([Vec3::new(-hx, -hy, -hz), Vec3::new(hx, -hy, -hz), Vec3::new(hx, -hy, hz), Vec3::new(-hx, -hy, hz)], 0.55, 3),
+        ([Vec3::new(-hx, -hy, hz), Vec3::new(hx, -hy, hz), Vec3::new(hx, hy, hz), Vec3::new(-hx, hy, hz)], 0.90, 4),
+        ([Vec3::new(hx, -hy, -hz), Vec3::new(-hx, -hy, -hz), Vec3::new(-hx, hy, -hz), Vec3::new(hx, hy, -hz)], 0.85, 5),
+    ];
+    for (pts, shade, fi) in faces {
+        let (uv0, uv1) = face_uvs[fi];
+        push_quad(out, pts.map(xform), uv0, uv1, layers[fi], shade_color(light, shade, tints[fi]));
+    }
+}
+
+/// Emits an oriented textured 3D box with uniform UVs on all 6 faces.
 #[allow(clippy::too_many_arguments)]
 fn emit_box(
     out: &mut Vec<EntityVertex>,
@@ -115,24 +144,16 @@ fn emit_box(
     tints: [u32; 6],
     light: u8,
 ) {
-    let xform = |p: Vec3| origin + rot * p;
-    let (hx, hy, hz) = (half.x, half.y, half.z);
-    // Order: East(+X), West(-X), Up(+Y), Down(-Y), South(+Z), North(-Z)
-    let faces: [([Vec3; 4], f32, usize); 6] = [
-        ([Vec3::new(hx, -hy, hz), Vec3::new(hx, -hy, -hz), Vec3::new(hx, hy, -hz), Vec3::new(hx, hy, hz)], 0.78, 0),
-        ([Vec3::new(-hx, -hy, -hz), Vec3::new(-hx, -hy, hz), Vec3::new(-hx, hy, hz), Vec3::new(-hx, hy, -hz)], 0.78, 1),
-        ([Vec3::new(-hx, hy, hz), Vec3::new(hx, hy, hz), Vec3::new(hx, hy, -hz), Vec3::new(-hx, hy, -hz)], 1.0, 2),
-        ([Vec3::new(-hx, -hy, -hz), Vec3::new(hx, -hy, -hz), Vec3::new(hx, -hy, hz), Vec3::new(-hx, -hy, hz)], 0.55, 3),
-        ([Vec3::new(-hx, -hy, hz), Vec3::new(hx, -hy, hz), Vec3::new(hx, hy, hz), Vec3::new(-hx, hy, hz)], 0.90, 4),
-        ([Vec3::new(hx, -hy, -hz), Vec3::new(-hx, -hy, -hz), Vec3::new(-hx, hy, -hz), Vec3::new(hx, hy, -hz)], 0.85, 5),
-    ];
-    for (pts, shade, fi) in faces {
-        push_quad(out, pts.map(xform), uv0, uv1, layers[fi], shade_color(light, shade, tints[fi]));
-    }
+    emit_box_faces(out, origin, rot, half, [(uv0, uv1); 6], layers, tints, light);
+}
+
+fn uv_rect(x: f32, y: f32, w: f32, h: f32) -> ([f32; 2], [f32; 2]) {
+    ([x / 64.0, y / 64.0], [(x + w) / 64.0, (y + h) / 64.0])
 }
 
 /// Emits an articulated 3D player character with smooth Minecraft-style walking
-/// animation (no erratic flailing!) and smooth head/body separation.
+/// animation, interpolated feet position, and true 6-face Minecraft 64×64 skin UVs
+/// (so ThirdPersonBack shows the back of the head/hair and ThirdPersonFront shows the face!).
 #[allow(clippy::too_many_arguments)]
 pub fn emit_player_model(
     feet_pos: DVec3,
@@ -148,37 +169,53 @@ pub fn emit_player_model(
     out: &mut Vec<EntityVertex>,
 ) {
     let base = (feet_pos - cam_pos).as_vec3();
-    // +PI rotates local +Z (front face of head/torso) to match Minecraft's forward direction
-    // so ThirdPersonBack shows the character's BACK and ThirdPersonFront shows their FACE!
-    let body_rot = Mat3::from_rotation_y(-body_yaw_deg.to_radians() + std::f32::consts::PI);
+    let body_rot = Mat3::from_rotation_y(-body_yaw_deg.to_radians());
     let head_rel_yaw = (head_yaw_deg - body_yaw_deg).clamp(-55.0, 55.0).to_radians();
 
-    // Smooth, grounded Minecraft stride (max ~36 deg instead of flailing!)
     let amp = walk_amp.clamp(0.0, 1.0);
     let swing = walk_phase.sin() * 0.62 * amp;
     let arm_attack = -(swing_progress * std::f32::consts::PI).sin() * 1.15;
     let subtle_bob = (walk_phase * 2.0).sin().abs() * 0.03 * amp;
     let base = base + Vec3::new(0.0, subtle_bob, 0.0);
 
-    let mut emit_part = |pivot: Vec3, offset: Vec3, size: Vec3, local_rot: Mat3, uv0: [f32; 2], uv1: [f32; 2]| {
+    let mut emit_part_6 = |pivot: Vec3, offset: Vec3, size: Vec3, local_rot: Mat3, uvs: [([f32; 2], [f32; 2]); 6]| {
         let world_rot = body_rot * local_rot;
         let center = base + body_rot * (pivot + local_rot * offset);
-        emit_box(out, center, world_rot, size * 0.5, uv0, uv1, [skin_layer; 6], [0xFF_FFFF; 6], light);
+        emit_box_faces(out, center, world_rot, size * 0.5, uvs, [skin_layer; 6], [0xFF_FFFF; 6], light);
     };
 
-    // Head (follows camera yaw/pitch smoothly)
+    // Head: +Z (index 4) is front FACE [8,8,8,8], -Z (index 5) is BACK HAIR [24,8,8,8]!
+    let head_uvs = [
+        uv_rect(16.0, 8.0, 8.0, 8.0),  // East (+X)
+        uv_rect(0.0, 8.0, 8.0, 8.0),   // West (-X)
+        uv_rect(8.0, 0.0, 8.0, 8.0),   // Up (+Y)
+        uv_rect(16.0, 0.0, 8.0, 8.0),  // Down (-Y)
+        uv_rect(8.0, 8.0, 8.0, 8.0),   // South (+Z) — Face!
+        uv_rect(24.0, 8.0, 8.0, 8.0),  // North (-Z) — Back of head!
+    ];
     let head_rot = Mat3::from_rotation_y(-head_rel_yaw) * Mat3::from_rotation_x(pitch_deg.clamp(-65.0, 65.0).to_radians());
-    emit_part(Vec3::new(0.0, 1.40, 0.0), Vec3::new(0.0, 0.22, 0.0), Vec3::new(0.45, 0.45, 0.45), head_rot, [8.0 / 64.0, 8.0 / 64.0], [16.0 / 64.0, 16.0 / 64.0]);
-    // Torso
-    emit_part(Vec3::new(0.0, 1.05, 0.0), Vec3::ZERO, Vec3::new(0.48, 0.68, 0.24), Mat3::IDENTITY, [20.0 / 64.0, 20.0 / 64.0], [28.0 / 64.0, 32.0 / 64.0]);
-    // Right Arm (swings opposite right leg + attack swing!)
-    emit_part(Vec3::new(-0.34, 1.32, 0.0), Vec3::new(0.0, -0.28, 0.0), Vec3::new(0.20, 0.66, 0.20), Mat3::from_rotation_x(-swing + arm_attack), [44.0 / 64.0, 20.0 / 64.0], [48.0 / 64.0, 32.0 / 64.0]);
-    // Left Arm
-    emit_part(Vec3::new(0.34, 1.32, 0.0), Vec3::new(0.0, -0.28, 0.0), Vec3::new(0.20, 0.66, 0.20), Mat3::from_rotation_x(swing), [36.0 / 64.0, 52.0 / 64.0], [40.0 / 64.0, 1.0]);
-    // Right Leg
-    emit_part(Vec3::new(-0.12, 0.70, 0.0), Vec3::new(0.0, -0.35, 0.0), Vec3::new(0.22, 0.70, 0.22), Mat3::from_rotation_x(swing), [4.0 / 64.0, 20.0 / 64.0], [8.0 / 64.0, 32.0 / 64.0]);
-    // Left Leg
-    emit_part(Vec3::new(0.12, 0.70, 0.0), Vec3::new(0.0, -0.35, 0.0), Vec3::new(0.22, 0.70, 0.22), Mat3::from_rotation_x(-swing), [20.0 / 64.0, 52.0 / 64.0], [24.0 / 64.0, 1.0]);
+    emit_part_6(Vec3::new(0.0, 1.40, 0.0), Vec3::new(0.0, 0.22, 0.0), Vec3::new(0.45, 0.45, 0.45), head_rot, head_uvs);
+
+    // Torso: +Z is front tunic [20,20,8,12], -Z is back tunic [32,20,8,12]
+    let torso_uvs = [
+        uv_rect(28.0, 20.0, 4.0, 12.0),
+        uv_rect(16.0, 20.0, 4.0, 12.0),
+        uv_rect(20.0, 16.0, 8.0, 4.0),
+        uv_rect(28.0, 16.0, 8.0, 4.0),
+        uv_rect(20.0, 20.0, 8.0, 12.0), // Front
+        uv_rect(32.0, 20.0, 8.0, 12.0), // Back
+    ];
+    emit_part_6(Vec3::new(0.0, 1.05, 0.0), Vec3::ZERO, Vec3::new(0.48, 0.68, 0.24), Mat3::IDENTITY, torso_uvs);
+
+    // Arms & Legs
+    let r_arm = [uv_rect(44.0, 20.0, 4.0, 12.0); 6];
+    let l_arm = [uv_rect(36.0, 52.0, 4.0, 12.0); 6];
+    let r_leg = [uv_rect(4.0, 20.0, 4.0, 12.0); 6];
+    let l_leg = [uv_rect(20.0, 52.0, 4.0, 12.0); 6];
+    emit_part_6(Vec3::new(-0.34, 1.32, 0.0), Vec3::new(0.0, -0.28, 0.0), Vec3::new(0.20, 0.66, 0.20), Mat3::from_rotation_x(-swing + arm_attack), r_arm);
+    emit_part_6(Vec3::new(0.34, 1.32, 0.0), Vec3::new(0.0, -0.28, 0.0), Vec3::new(0.20, 0.66, 0.20), Mat3::from_rotation_x(swing), l_arm);
+    emit_part_6(Vec3::new(-0.12, 0.70, 0.0), Vec3::new(0.0, -0.35, 0.0), Vec3::new(0.22, 0.70, 0.22), Mat3::from_rotation_x(swing), r_leg);
+    emit_part_6(Vec3::new(0.12, 0.70, 0.0), Vec3::new(0.0, -0.35, 0.0), Vec3::new(0.22, 0.70, 0.22), Mat3::from_rotation_x(-swing), l_leg);
 }
 
 /// Emits the Minecraft-style First-Person Viewmodel:

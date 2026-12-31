@@ -90,6 +90,10 @@ pub struct PlayerBody {
     /// Set on the tick the player lands: how far they fell. Read and cleared
     /// by the game (to apply fall damage).
     pub landed_after_fall: Option<f64>,
+    /// Ticks spent consecutively on the ground (used for bunny-hop timing).
+    ground_ticks: u8,
+    /// Consecutive bunny-hop jump chain (0..=4) for smooth momentum chaining.
+    bhop_streak: u8,
 }
 
 impl PlayerBody {
@@ -105,6 +109,8 @@ impl PlayerBody {
             fluid: Fluid::None,
             fall_distance: 0.0,
             landed_after_fall: None,
+            ground_ticks: 10,
+            bhop_streak: 0,
         }
     }
 
@@ -155,11 +161,46 @@ impl PlayerBody {
             }
         } else if input.jump && self.on_ground {
             self.vel.y = JUMP_VELOCITY;
-            if self.sprinting {
-                let r = yaw_deg.to_radians();
-                self.vel.x -= r.sin() * SPRINT_JUMP_BOOST;
-                self.vel.z += r.cos() * SPRINT_JUMP_BOOST;
+            // Smooth Bunny Hop: jumping right as you land while moving chains momentum!
+            let moving = fwd.abs() > 0.05 || side.abs() > 0.05;
+            if moving && self.ground_ticks <= 2 {
+                self.bhop_streak = (self.bhop_streak + 1).min(4);
+            } else {
+                self.bhop_streak = 0;
             }
+            if self.sprinting {
+                let wish = input_to_world(fwd, side, yaw_deg, 1.0);
+                let wish_len = (wish.x * wish.x + wish.z * wish.z).sqrt();
+                let boost = SPRINT_JUMP_BOOST + self.bhop_streak as f64 * 0.035;
+                if wish_len > 1e-4 {
+                    self.vel.x += (wish.x / wish_len) * boost;
+                    self.vel.z += (wish.z / wish_len) * boost;
+                } else {
+                    let r = yaw_deg.to_radians();
+                    self.vel.x -= r.sin() * boost;
+                    self.vel.z += r.cos() * boost;
+                }
+            } else if self.bhop_streak > 0 {
+                let wish = input_to_world(fwd, side, yaw_deg, 0.05 * self.bhop_streak as f64);
+                self.vel.x += wish.x;
+                self.vel.z += wish.z;
+            }
+            // Clamp max horizontal bunny-hop speed so movement stays buttery and controllable
+            let hspeed = (self.vel.x * self.vel.x + self.vel.z * self.vel.z).sqrt();
+            if hspeed > 0.56 {
+                let scale = 0.56 / hspeed;
+                self.vel.x *= scale;
+                self.vel.z *= scale;
+            }
+        }
+
+        if self.on_ground {
+            self.ground_ticks = self.ground_ticks.saturating_add(1);
+            if self.ground_ticks > 3 {
+                self.bhop_streak = 0;
+            }
+        } else {
+            self.ground_ticks = 0;
         }
 
         // Acceleration depends on whether we stand on something.
@@ -168,14 +209,12 @@ impl PlayerBody {
         let accel = if self.flying {
             FLY_SPEED * if self.sprinting { 2.0 } else { 1.0 }
         } else if self.on_ground {
-            // Minecraft scales ground acceleration by 0.216/slip³ so slippery
-            // blocks accelerate slower; for normal blocks this equals 1.
             let speed = WALK_SPEED * if self.sprinting { SPRINT_MULTIPLIER } else { 1.0 };
             speed * (0.216 / DEFAULT_SLIPPERINESS.powi(3))
         } else if self.sprinting {
-            AIR_ACCELERATION * SPRINT_MULTIPLIER
+            (AIR_ACCELERATION + 0.005) * SPRINT_MULTIPLIER
         } else {
-            AIR_ACCELERATION
+            AIR_ACCELERATION + 0.004
         };
         self.vel += input_to_world(fwd, side, yaw_deg, accel);
 

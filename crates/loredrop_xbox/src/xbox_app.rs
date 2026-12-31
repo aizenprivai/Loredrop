@@ -504,6 +504,11 @@ impl XboxApp {
         let pad_snap = poll_primary_gamepad();
         let menu_pad =
             self.gamepad.update(pad_snap, dt.as_secs_f32().min(0.1), menu_open, screen_pts, &mut self.input);
+        self.game.analog_move = if menu_open {
+            None
+        } else {
+            Some((menu_pad.move_forward as f64, menu_pad.move_strafe as f64))
+        };
         if menu_pad.pause_requested && self.screen == screens::Screen::None {
             if self.menu_active && self.has_entered_world && self.main_menu.page == MenuPage::Pause {
                 self.menu_active = false;
@@ -1070,7 +1075,7 @@ impl XboxApp {
             );
         } else if self.camera_view != CameraView::FirstPerson && self.has_entered_world {
             player_model::emit_player_model(
-                self.game.player.pos,
+                self.game.feet_position(alpha),
                 eye,
                 self.body_yaw,
                 self.game.yaw,

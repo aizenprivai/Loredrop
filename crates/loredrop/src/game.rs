@@ -112,6 +112,8 @@ pub struct Game {
     pending_saved_blocks: Vec<(ld_core::coords::BlockPos, ld_world::BlockId)>,
     /// Chunks already checked for lakes hovering above cave air (realistic waterfalls).
     waterfall_checked: std::collections::HashSet<ld_core::coords::ChunkPos>,
+    /// Optional smooth 360° analog stick `(forward, strafe)` input from Xbox controller.
+    pub analog_move: Option<(f64, f64)>,
 }
 
 /// Ancient progression blessings awakened by discovering lore steles.
@@ -247,6 +249,7 @@ impl Game {
             block_edits: std::collections::HashMap::new(),
             pending_saved_blocks: Vec::new(),
             waterfall_checked: std::collections::HashSet::new(),
+            analog_move: None,
         }
     }
 
@@ -401,9 +404,18 @@ impl Game {
         }
 
         let axis = |pos: Action, neg: Action| (input.is_held(pos) as i32 - input.is_held(neg) as i32) as f64;
+        let (fwd, strafe) = if let Some((af, as_)) = self.analog_move {
+            if af.abs() > 0.01 || as_.abs() > 0.01 {
+                (af.clamp(-1.0, 1.0), as_.clamp(-1.0, 1.0))
+            } else {
+                (axis(Action::MoveForward, Action::MoveBackward), axis(Action::StrafeLeft, Action::StrafeRight))
+            }
+        } else {
+            (axis(Action::MoveForward, Action::MoveBackward), axis(Action::StrafeLeft, Action::StrafeRight))
+        };
         let mut mv = MoveInput {
-            forward: axis(Action::MoveForward, Action::MoveBackward),
-            strafe: axis(Action::StrafeLeft, Action::StrafeRight),
+            forward: fwd,
+            strafe,
             jump: input.is_held(Action::Jump),
             sneak: input.is_held(Action::Sneak),
             sprint: input.is_held(Action::Sprint),
@@ -515,6 +527,11 @@ impl Game {
                 }
             }
         }
+    }
+
+    /// Interpolated feet position for smooth 120 FPS 3rd-person rendering (zero teleporting).
+    pub fn feet_position(&self, alpha: f64) -> DVec3 {
+        self.prev_pos.lerp(self.player.pos, alpha)
     }
 
     /// Sets a block in the world and schedules fluid/gravity neighbour updates.

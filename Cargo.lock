@@ -1439,7 +1439,7 @@ dependencies = [
 
 [[package]]
 name = "ld_assets"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "image",
  "ld_world",
@@ -1452,14 +1452,14 @@ dependencies = [
 
 [[package]]
 name = "ld_audio"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "ld_config"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "ld_input",
  "toml_edit",
@@ -1467,11 +1467,11 @@ dependencies = [
 
 [[package]]
 name = "ld_core"
-version = "1.0.5"
+version = "1.0.6"
 
 [[package]]
 name = "ld_game"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "ld_world",
  "serde",
@@ -1480,11 +1480,11 @@ dependencies = [
 
 [[package]]
 name = "ld_input"
-version = "1.0.5"
+version = "1.0.6"
 
 [[package]]
 name = "ld_mesh"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "bytemuck",
  "criterion",
@@ -1494,7 +1494,7 @@ dependencies = [
 
 [[package]]
 name = "ld_physics"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "glam",
  "ld_core",
@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "ld_render"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -1520,7 +1520,7 @@ dependencies = [
 
 [[package]]
 name = "ld_save"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "ld_core",
  "log",
@@ -1530,7 +1530,7 @@ dependencies = [
 
 [[package]]
 name = "ld_world"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "ahash",
  "criterion",
@@ -1541,7 +1541,7 @@ dependencies = [
 
 [[package]]
 name = "ld_worldgen"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "criterion",
  "ld_core",
@@ -1631,7 +1631,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "loredrop"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "ahash",
  "crossbeam-channel",
@@ -1659,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "loredrop_xbox"
-version = "1.0.5"
+version = "1.0.6"
 dependencies = [
  "egui",
  "glam",
