@@ -65,6 +65,9 @@ pub struct FrameParams {
     pub daylight: f32,
     /// The player's brightness setting, 0 (moody) to 1 (bright).
     pub brightness: f32,
+    /// Active GPU shader profile:
+    /// 0 = Vanilla Classic, 1 = Bliss, 2 = BSL, 3 = Makeup - Ultra Fast, 4 = Ebin.
+    pub shader_preset: u32,
 }
 
 /// What the sky looks like this frame (from `ld_game::time::SkyState`).
@@ -486,11 +489,13 @@ impl Renderer {
             None => (0.0, 0.0, 0.0),
         };
         let lin = |c: [f32; 3]| [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2), 1.0];
+        let mut g_tint = lin(frame.grass_tint);
+        g_tint[3] = frame.shader_preset as f32;
         let cam = CameraUniform {
             view_proj: view_proj.to_cols_array_2d(),
             fog_color: [sky_lin[0], sky_lin[1], sky_lin[2], 1.0],
             fog: [fog_start, fog_end, fog_on, if self.gpu.manual_gamma { 1.0 } else { 0.0 }],
-            tints: [lin(frame.grass_tint), lin(frame.foliage_tint)],
+            tints: [g_tint, lin(frame.foliage_tint)],
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             sky_zenith: frame.sky.map_or([0.0; 4], |s| {
                 let z = lin(s.zenith);

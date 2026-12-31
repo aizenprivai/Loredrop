@@ -70,6 +70,7 @@ pub enum MenuPage {
     CreateWorld,
     Mods,
     ResourcePacks,
+    Shaders,
     Skin,
     Codex,
     Options,
@@ -106,7 +107,13 @@ pub struct MainMenuState {
     pub pack_gate_notice: bool,
     /// Phase 14: Discovered Iris/OptiFine `.zip` shaderpacks in `LocalState\shaderpacks\`.
     pub shaderpacks: Vec<String>,
+    /// Active GPU shader preset: 0=Vanilla, 1=Bliss, 2=BSL, 3=Makeup Ultra Fast, 4=Ebin.
     pub shader_preset: usize,
+    pub shader_tab: PackTab,
+    pub modrinth_shader_query: String,
+    pub modrinth_shader_results: Vec<ModrinthPack>,
+    pub modrinth_shader_status: String,
+    pub modrinth_shader_busy: bool,
     pub skins: Vec<(String, PathBuf)>,
     pub selected_skin: usize,
     pub skin_preview_yaw: f32,
@@ -134,7 +141,12 @@ impl Default for MainMenuState {
             modrinth_busy: false,
             pack_gate_notice: false,
             shaderpacks: Vec::new(),
-            shader_preset: 0,
+            shader_preset: 2, // BSL active by default!
+            shader_tab: PackTab::Installed,
+            modrinth_shader_query: String::new(),
+            modrinth_shader_results: Vec::new(),
+            modrinth_shader_status: "Pick Bliss, BSL, Makeup or Ebin below, or search Modrinth Shaders!".into(),
+            modrinth_shader_busy: false,
             skins: Vec::new(),
             selected_skin: 0,
             skin_preview_yaw: 0.0,
@@ -151,6 +163,8 @@ pub struct MainMenuAction {
     pub apply_resource_packs: bool,
     pub modrinth_search: Option<String>,
     pub modrinth_download: Option<(String, String)>,
+    pub modrinth_shader_search: Option<String>,
+    pub modrinth_shader_download: Option<(String, String)>,
     pub skin_changed: bool,
     pub perf_mode_changed: Option<PerfMode>,
     pub save_settings: bool,
@@ -325,34 +339,56 @@ fn mc_slider_f32(ui: &mut egui::Ui, label: &str, value: &mut f32, min: f32, max:
     changed
 }
 
-/// Paints the unified Minecraft Java Edition full-screen sub-menu backdrop:
-/// dark stone-tiled header bar, darker sunken content area, and footer bar!
-fn paint_mc_subscreen_chrome(ctx: &egui::Context, title: &str, subtitle: Option<&str>) -> (Rect, Rect) {
+/// Paints the authentic Minecraft Java Edition full-screen sub-menu backdrop:
+/// real tiled `dirt.png` (`options_background.png` look!) darkened on header/footer,
+/// deep sunken dark-dirt scroll region in the middle with top/bottom drop-shadow fades!
+fn paint_mc_subscreen_chrome(
+    ctx: &egui::Context,
+    dirt_tex: Option<&TextureHandle>,
+    title: &str,
+    subtitle: Option<&str>,
+) -> (Rect, Rect) {
     let screen = ctx.content_rect();
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("mc_sub_chrome")));
     let header_h = if subtitle.is_some() { 54.0 } else { 42.0 };
     let footer_h = 48.0;
 
-    // Header bar (dark dirt/stone)
     let header = Rect::from_min_max(screen.min, Pos2::new(screen.right(), screen.top() + header_h));
-    p.rect_filled(header, 0.0, Color32::from_rgba_unmultiplied(36, 32, 30, 232));
-    // Sunken center list area
     let body = Rect::from_min_max(
         Pos2::new(screen.left(), header.bottom()),
         Pos2::new(screen.right(), screen.bottom() - footer_h),
     );
-    p.rect_filled(body, 0.0, Color32::from_rgba_unmultiplied(14, 13, 14, 210));
-    // Footer bar (dark dirt/stone)
     let footer = Rect::from_min_max(Pos2::new(screen.left(), body.bottom()), screen.max);
-    p.rect_filled(footer, 0.0, Color32::from_rgba_unmultiplied(36, 32, 30, 232));
 
-    // Classic Minecraft crisp divider lines between header/body/footer
+    let tile_dirt = |rect: Rect, tint: Color32| {
+        if let Some(tex) = dirt_tex {
+            let tile = 32.0;
+            let u1 = rect.width() / tile;
+            let v1 = rect.height() / tile;
+            p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(u1, v1)), tint);
+        } else {
+            p.rect_filled(rect, 0.0, tint);
+        }
+    };
+
+    // Real Minecraft Java tiled dirt background: medium-dark header/footer, deep sunken center!
+    tile_dirt(header, Color32::from_rgb(76, 76, 76));
+    tile_dirt(body, Color32::from_rgb(38, 38, 38));
+    tile_dirt(footer, Color32::from_rgb(76, 76, 76));
+
+    // Classic Minecraft top & bottom recessed shadow bands inside the scroll area
+    p.rect_filled(
+        Rect::from_min_size(body.min, Vec2::new(body.width(), 6.0)),
+        0.0,
+        Color32::from_black_alpha(130),
+    );
+    p.rect_filled(
+        Rect::from_min_size(Pos2::new(body.left(), body.bottom() - 6.0), Vec2::new(body.width(), 6.0)),
+        0.0,
+        Color32::from_black_alpha(130),
+    );
     p.line_segment([header.left_bottom(), header.right_bottom()], Stroke::new(2.0, Color32::BLACK));
     p.line_segment([footer.left_top(), footer.right_top()], Stroke::new(2.0, Color32::BLACK));
-    p.line_segment(
-        [header.left_bottom() + Vec2::new(0.0, 2.0), header.right_bottom() + Vec2::new(0.0, 2.0)],
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 22)),
-    );
 
     draw_mc_text(
         &p,
@@ -369,10 +405,20 @@ fn paint_mc_subscreen_chrome(ctx: &egui::Context, title: &str, subtitle: Option<
             Align2::CENTER_CENTER,
             sub,
             12.0,
-            Color32::from_gray(190),
+            Color32::from_gray(205),
         );
     }
     (body, footer)
+}
+
+fn fmt_downloads(n: u64) -> String {
+    if n >= 1_000_000 {
+        format!("{:.1}M DLs", n as f64 / 1_000_000.0)
+    } else if n >= 1_000 {
+        format!("{:.1}K DLs", n as f64 / 1_000.0)
+    } else {
+        format!("{n} DLs")
+    }
 }
 
 /// Ensures `pack.png` textures are uploaded to egui for every discovered pack.
@@ -409,6 +455,7 @@ pub fn draw_main_menu(
     show_debug: &mut bool,
     show_prompts: &mut bool,
     logo_tex: Option<&TextureHandle>,
+    dirt_tex: Option<&TextureHandle>,
     skin_preview_tex: Option<&TextureHandle>,
     lore: &Lore,
     journal: &[(String, usize)],
@@ -451,23 +498,18 @@ pub fn draw_main_menu(
     match st.page {
         MenuPage::Title => draw_title(ctx, st, logo_tex, elapsed_secs, slide_y, &mut act),
         MenuPage::Pause => draw_pause(ctx, st, mode, resonance, fps_now, slide_y, &mut act),
-        MenuPage::Worlds => draw_worlds(ctx, st, in_game_overlay, &mut act),
-        MenuPage::CreateWorld => draw_create_world(ctx, st, season_override, &mut act),
-        MenuPage::Mods => draw_mods(ctx, st, in_game_overlay, hud_mods, fresh_animations),
-        MenuPage::ResourcePacks => draw_resource_packs(ctx, st, in_game_overlay, &mut act),
-        MenuPage::Skin => draw_skin(ctx, st, in_game_overlay, camera_view, skin_preview_tex, &mut act),
-        MenuPage::Codex => draw_codex(ctx, st, in_game_overlay, lore, journal, resonance),
-        MenuPage::Options => draw_options(
-            ctx,
-            st,
-            in_game_overlay,
-            settings,
-            fps_now,
-            &mut act,
-        ),
+        MenuPage::Worlds => draw_worlds(ctx, st, dirt_tex, in_game_overlay, &mut act),
+        MenuPage::CreateWorld => draw_create_world(ctx, st, dirt_tex, season_override, &mut act),
+        MenuPage::Mods => draw_mods(ctx, st, dirt_tex, in_game_overlay, hud_mods, fresh_animations),
+        MenuPage::ResourcePacks => draw_resource_packs(ctx, st, dirt_tex, in_game_overlay, &mut act),
+        MenuPage::Shaders => draw_shaders(ctx, st, dirt_tex, in_game_overlay, &mut act),
+        MenuPage::Skin => draw_skin(ctx, st, dirt_tex, in_game_overlay, camera_view, skin_preview_tex, &mut act),
+        MenuPage::Codex => draw_codex(ctx, st, dirt_tex, in_game_overlay, lore, journal, resonance),
+        MenuPage::Options => draw_options(ctx, st, dirt_tex, in_game_overlay, settings, fps_now, &mut act),
         MenuPage::VideoSettings => draw_video_settings(
             ctx,
             st,
+            dirt_tex,
             settings,
             perf_mode,
             season_override,
@@ -750,9 +792,9 @@ fn draw_pause(
 // 3. SINGLEPLAYER WORLDS SCREEN (Unified Minecraft Chrome)
 // ---------------------------------------------------------------------------
 
-fn draw_worlds(ctx: &egui::Context, st: &mut MainMenuState, in_game: bool, act: &mut MainMenuAction) {
+fn draw_worlds(ctx: &egui::Context, st: &mut MainMenuState, dirt_tex: Option<&TextureHandle>, in_game: bool, act: &mut MainMenuAction) {
     let back_page = if in_game { MenuPage::Pause } else { MenuPage::Title };
-    let (body, footer) = paint_mc_subscreen_chrome(ctx, "Select World", None);
+    let (body, footer) = paint_mc_subscreen_chrome(ctx, dirt_tex, "Select World", None);
 
     egui::Area::new(egui::Id::unique("mc_worlds_body"))
         .fixed_pos(Pos2::new(body.center().x - 310.0, body.top() + 12.0))
@@ -853,6 +895,7 @@ fn draw_worlds(ctx: &egui::Context, st: &mut MainMenuState, in_game: bool, act: 
 fn draw_mods(
     ctx: &egui::Context,
     st: &mut MainMenuState,
+    dirt_tex: Option<&TextureHandle>,
     in_game: bool,
     hud_mods: &mut HudMods,
     fresh_animations: &mut bool,
@@ -860,6 +903,7 @@ fn draw_mods(
     let back_page = if in_game { MenuPage::Pause } else { MenuPage::Title };
     let (body, footer) = paint_mc_subscreen_chrome(
         ctx,
+        dirt_tex,
         "Mods — Loredrop Client Modules",
         Some("Toggle modular HUD & animation enhancements live"),
     );
@@ -906,10 +950,11 @@ fn draw_mods(
 // 5. FULL-LIST RESOURCE PACKS + MODRINTH BROWSER (Unified Minecraft Chrome)
 // ---------------------------------------------------------------------------
 
-fn draw_resource_packs(ctx: &egui::Context, st: &mut MainMenuState, in_game: bool, act: &mut MainMenuAction) {
+fn draw_resource_packs(ctx: &egui::Context, st: &mut MainMenuState, dirt_tex: Option<&TextureHandle>, in_game: bool, act: &mut MainMenuAction) {
     let back_page = if in_game { MenuPage::Pause } else { MenuPage::Title };
     let (body, footer) = paint_mc_subscreen_chrome(
         ctx,
+        dirt_tex,
         "Select Resource Packs",
         Some("Supports .zip packs, .mcmeta animations, Fresh Animations (CEM), items & mobs"),
     );
@@ -1098,7 +1143,7 @@ fn draw_resource_packs(ctx: &egui::Context, st: &mut MainMenuState, in_game: boo
                                 ui.horizontal(|ui| {
                                     ui.vertical(|ui| {
                                         ui.label(
-                                            RichText::new(format!("{}  (by {} · {} DLs)", hit.title, hit.author, hit.downloads))
+                                            RichText::new(format!("{}  (by {} · {})", hit.title, hit.author, fmt_downloads(hit.downloads)))
                                                 .strong()
                                                 .color(Color32::WHITE),
                                         );
@@ -1136,19 +1181,201 @@ fn draw_resource_packs(ctx: &egui::Context, st: &mut MainMenuState, in_game: boo
 }
 
 // ---------------------------------------------------------------------------
+// 5B. REAL SHADER PACKS SCREEN (Bliss, BSL, Makeup Ultra Fast, Ebin + Modrinth)
+// ---------------------------------------------------------------------------
+
+const BUILTIN_SHADERS: [(usize, &str, &str); 5] = [
+    (1, "Bliss Shaders", "Dreamy pastel sky, soft violet-blue shadows, airy mist & reflective water"),
+    (2, "BSL Shaders", "Iconic warm golden sunlight, teal shadows, crystal turquoise water & glow"),
+    (3, "Makeup - Ultra Fast", "Ultra-crisp vibrant daylight & turquoise water tuned for locked 120 FPS"),
+    (4, "Ebin Shaders", "Dramatic cinematic golden-hour sun shafts, deep moody contrast & ocean"),
+    (0, "Vanilla Classic", "Authentic classic Minecraft lighting & sky without post-processing"),
+];
+
+fn draw_shaders(
+    ctx: &egui::Context,
+    st: &mut MainMenuState,
+    dirt_tex: Option<&TextureHandle>,
+    in_game: bool,
+    act: &mut MainMenuAction,
+) {
+    let back_page = if in_game { MenuPage::Pause } else { MenuPage::Options };
+    let active_name = BUILTIN_SHADERS
+        .iter()
+        .find(|(id, _, _)| *id == st.shader_preset)
+        .map(|(_, n, _)| *n)
+        .unwrap_or("BSL Shaders");
+    let (body, footer) = paint_mc_subscreen_chrome(
+        ctx,
+        dirt_tex,
+        "Shader Packs (Iris / Loredrop GPU)",
+        Some(&format!("Active Shader: {active_name}  ·  120 FPS DirectX 12")),
+    );
+
+    egui::Area::new(egui::Id::unique("mc_shaders_body"))
+        .fixed_pos(Pos2::new(body.center().x - 340.0, body.top() + 8.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            ui.set_width(680.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if mc_button(
+                    ui,
+                    if st.shader_tab == PackTab::Installed { "> Shader Packs <" } else { "Shader Packs" },
+                    200.0,
+                    26.0,
+                )
+                .clicked()
+                {
+                    st.shader_tab = PackTab::Installed;
+                }
+                if mc_button(
+                    ui,
+                    if st.shader_tab == PackTab::Modrinth { "> Browse Modrinth Shaders <" } else { "Browse Modrinth Shaders" },
+                    230.0,
+                    26.0,
+                )
+                .clicked()
+                {
+                    st.shader_tab = PackTab::Modrinth;
+                    if st.modrinth_shader_results.is_empty() && !st.modrinth_shader_busy {
+                        act.modrinth_shader_search = Some(st.modrinth_shader_query.clone());
+                    }
+                }
+            });
+            ui.add_space(6.0);
+            let list_h = (body.height() - 68.0).max(160.0);
+
+            if st.shader_tab == PackTab::Installed {
+                egui::ScrollArea::vertical().id_salt("shaders_installed_list").max_height(list_h).show(ui, |ui| {
+                    for (id, name, desc) in BUILTIN_SHADERS {
+                        let active = st.shader_preset == id;
+                        egui::Frame::new()
+                            .fill(if active { Color32::from_rgba_unmultiplied(28, 36, 56, 210) } else { Color32::from_rgba_unmultiplied(0, 0, 0, 145) })
+                            .stroke(Stroke::new(if active { 2.0 } else { 1.0 }, if active { Color32::from_rgb(255, 255, 160) } else { Color32::from_gray(75) }))
+                            .inner_margin(8.0)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        let title = if active { format!("{name}  [ACTIVE]") } else { name.to_string() };
+                                        ui.label(RichText::new(title).size(15.0).strong().color(if active { Color32::from_rgb(255, 255, 160) } else { Color32::WHITE }));
+                                        ui.label(RichText::new(desc).size(12.0).color(Color32::from_gray(190)));
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if mc_button(ui, if active { "Enabled" } else { "Apply" }, 92.0, 28.0).clicked() {
+                                            st.shader_preset = id;
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(4.0);
+                    }
+                    if !st.shaderpacks.is_empty() {
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Downloaded Iris .zip Shaderpacks (LocalState\\shaderpacks\\)").strong().color(Color32::from_rgb(175, 225, 175)));
+                        for sp in &st.shaderpacks {
+                            let lower = sp.to_ascii_lowercase();
+                            let mapped = if lower.contains("bliss") {
+                                1
+                            } else if lower.contains("makeup") {
+                                3
+                            } else if lower.contains("ebin") {
+                                4
+                            } else {
+                                2
+                            };
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(0, 0, 0, 145))
+                                .stroke(Stroke::new(1.0, Color32::from_gray(80)))
+                                .inner_margin(6.0)
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(format!("{sp}.zip")).strong().color(Color32::WHITE));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if mc_button(ui, "Activate", 90.0, 26.0).clicked() {
+                                                st.shader_preset = mapped;
+                                            }
+                                        });
+                                    });
+                                });
+                            ui.add_space(3.0);
+                        }
+                    }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.add_sized([160.0, 26.0], egui::TextEdit::singleline(&mut st.modrinth_shader_query));
+                    if mc_button(ui, "Search", 70.0, 26.0).clicked() && !st.modrinth_shader_busy {
+                        act.modrinth_shader_search = Some(st.modrinth_shader_query.clone());
+                    }
+                    for quick in ["Bliss", "BSL", "Makeup", "Ebin", "Complementary"] {
+                        let w = if quick.len() > 8 { 112.0 } else { 62.0 };
+                        if mc_button(ui, quick, w, 26.0).clicked() && !st.modrinth_shader_busy {
+                            st.modrinth_shader_query = quick.into();
+                            act.modrinth_shader_search = Some(quick.into());
+                        }
+                    }
+                });
+                ui.label(
+                    RichText::new(&st.modrinth_shader_status)
+                        .size(12.0)
+                        .color(if st.modrinth_shader_busy { Color32::YELLOW } else { Color32::from_rgb(165, 225, 165) }),
+                );
+                egui::ScrollArea::vertical().id_salt("modrinth_shaders_list").max_height(list_h - 32.0).show(ui, |ui| {
+                    for hit in &st.modrinth_shader_results {
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(0, 0, 0, 145))
+                            .stroke(Stroke::new(1.0, Color32::from_gray(75)))
+                            .inner_margin(6.0)
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            RichText::new(format!("{}  (by {} · {})", hit.title, hit.author, fmt_downloads(hit.downloads)))
+                                                .strong()
+                                                .color(Color32::WHITE),
+                                        );
+                                        let short_desc: String = hit.description.chars().take(90).collect();
+                                        ui.label(RichText::new(short_desc).size(11.5).color(Color32::from_gray(180)));
+                                    });
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if !st.modrinth_shader_busy && mc_button(ui, "Download", 92.0, 26.0).clicked() {
+                                            act.modrinth_shader_download = Some((hit.project_id.clone(), hit.slug.clone()));
+                                        }
+                                    });
+                                });
+                            });
+                        ui.add_space(3.0);
+                    }
+                });
+            }
+        });
+
+    egui::Area::new(egui::Id::unique("mc_shaders_footer"))
+        .fixed_pos(Pos2::new(footer.center().x - 100.0, footer.center().y - 14.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            if mc_button(ui, "Done", 200.0, 28.0).clicked() {
+                st.page = back_page;
+            }
+        });
+}
+
+// ---------------------------------------------------------------------------
 // 6. SKIN DRESSING ROOM (Unified Minecraft Chrome)
 // ---------------------------------------------------------------------------
 
 fn draw_skin(
     ctx: &egui::Context,
     st: &mut MainMenuState,
+    dirt_tex: Option<&TextureHandle>,
     in_game: bool,
     camera_view: &mut CameraView,
     skin_preview_tex: Option<&TextureHandle>,
     act: &mut MainMenuAction,
 ) {
     let back_page = if in_game { MenuPage::Pause } else { MenuPage::Title };
-    let (body, footer) = paint_mc_subscreen_chrome(ctx, "Skin Dressing Room", Some("64×64 Minecraft skins & F5 / View 3rd-person camera"));
+    let (body, footer) = paint_mc_subscreen_chrome(ctx, dirt_tex, "Skin Dressing Room", Some("64×64 Minecraft skins & F5 / View 3rd-person camera"));
 
     egui::Area::new(egui::Id::unique("mc_skin_body"))
         .fixed_pos(Pos2::new(body.center().x - 270.0, body.top() + 14.0))
@@ -1225,6 +1452,7 @@ fn draw_skin(
 fn draw_codex(
     ctx: &egui::Context,
     st: &mut MainMenuState,
+    dirt_tex: Option<&TextureHandle>,
     in_game: bool,
     lore: &Lore,
     journal: &[(String, usize)],
@@ -1235,7 +1463,7 @@ fn draw_codex(
         "{} ({}/{} Steles) · {}",
         resonance.title, resonance.discovered, resonance.total, resonance.summary
     );
-    let (body, footer) = paint_mc_subscreen_chrome(ctx, "Chronicle of the Hollow — Lore Codex", Some(&sub));
+    let (body, footer) = paint_mc_subscreen_chrome(ctx, dirt_tex, "Chronicle of the Hollow — Lore Codex", Some(&sub));
 
     egui::Area::new(egui::Id::unique("mc_codex_body"))
         .fixed_pos(Pos2::new(body.center().x - 320.0, body.top() + 8.0))
@@ -1297,10 +1525,11 @@ fn draw_codex(
 fn draw_create_world(
     ctx: &egui::Context,
     st: &mut MainMenuState,
+    dirt_tex: Option<&TextureHandle>,
     season_override: &mut Option<Season>,
     act: &mut MainMenuAction,
 ) {
-    let (body, footer) = paint_mc_subscreen_chrome(ctx, "Create New World", None);
+    let (body, footer) = paint_mc_subscreen_chrome(ctx, dirt_tex, "Create New World", None);
 
     egui::Area::new(egui::Id::unique("mc_create_world_body"))
         .fixed_pos(Pos2::new(body.center().x - 165.0, body.top() + 14.0))
@@ -1389,13 +1618,14 @@ fn draw_create_world(
 fn draw_options(
     ctx: &egui::Context,
     st: &mut MainMenuState,
+    dirt_tex: Option<&TextureHandle>,
     in_game: bool,
     settings: &mut Settings,
     fps_now: u32,
     act: &mut MainMenuAction,
 ) {
     let back_page = if in_game { MenuPage::Pause } else { MenuPage::Title };
-    let (body, footer) = paint_mc_subscreen_chrome(ctx, "Options", Some(&format!("Live: {fps_now} FPS")));
+    let (body, footer) = paint_mc_subscreen_chrome(ctx, dirt_tex, "Options", Some(&format!("Live: {fps_now} FPS")));
 
     egui::Area::new(egui::Id::unique("mc_options_body"))
         .fixed_pos(Pos2::new(body.center().x - 244.0, body.top() + 18.0))
@@ -1441,14 +1671,14 @@ fn draw_options(
             });
             ui.add_space(6.0);
 
-            // Row 3: Lore Codex... | Save Settings
+            // Row 3: Shaders... | Lore Codex...
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
+                if mc_button(ui, "Shaders (Bliss/BSL/Ebin)...", bw, bh).clicked() {
+                    st.page = MenuPage::Shaders;
+                }
                 if mc_button(ui, "Lore Codex...", bw, bh).clicked() {
                     st.page = MenuPage::Codex;
-                }
-                if mc_button(ui, "Save Settings", bw, bh).clicked() {
-                    act.save_settings = true;
                 }
             });
         });
@@ -1472,6 +1702,7 @@ fn draw_options(
 fn draw_video_settings(
     ctx: &egui::Context,
     st: &mut MainMenuState,
+    dirt_tex: Option<&TextureHandle>,
     settings: &mut Settings,
     perf_mode: PerfMode,
     season_override: &mut Option<Season>,
@@ -1482,7 +1713,7 @@ fn draw_video_settings(
     fps_now: u32,
     act: &mut MainMenuAction,
 ) {
-    let (body, footer) = paint_mc_subscreen_chrome(ctx, "Video Settings", Some(&format!("Live: {fps_now} FPS · DirectX 12")));
+    let (body, footer) = paint_mc_subscreen_chrome(ctx, dirt_tex, "Video Settings", Some(&format!("Live: {fps_now} FPS · DirectX 12")));
 
     egui::Area::new(egui::Id::unique("mc_video_body"))
         .fixed_pos(Pos2::new(body.center().x - 244.0, body.top() + 16.0))
@@ -1542,12 +1773,18 @@ fn draw_video_settings(
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                const SHADERS: [&str; 4] = ["Atmospheric", "Vanilla Classic", "Hollow Moody", "Vibrant Sunset"];
-                let sname = SHADERS[st.shader_preset % SHADERS.len()];
-                if mc_button(ui, &format!("Shader: {sname}"), bw, bh).clicked() {
-                    st.shader_preset = (st.shader_preset + 1) % SHADERS.len();
+                let sname = BUILTIN_SHADERS
+                    .iter()
+                    .find(|(id, _, _)| *id == st.shader_preset)
+                    .map(|(_, n, _)| *n)
+                    .unwrap_or("BSL Shaders");
+                if mc_button(ui, &format!("Shaders: {sname}"), bw, bh).clicked() {
+                    st.page = MenuPage::Shaders;
                 }
-                let _ = mc_button(ui, &format!("Iris Shaderpacks: {}", st.shaderpacks.len()), bw, bh);
+                if mc_button(ui, &format!("Iris Packs ({}) — Browse...", st.shaderpacks.len()), bw, bh).clicked() {
+                    st.shader_tab = PackTab::Modrinth;
+                    st.page = MenuPage::Shaders;
+                }
             });
             ui.add_space(6.0);
 

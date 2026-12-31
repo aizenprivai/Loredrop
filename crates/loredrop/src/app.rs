@@ -606,6 +606,7 @@ impl App {
             }),
             daylight: sky.daylight,
             brightness: self.settings.graphics.brightness as f32 / 100.0,
+            shader_preset: 2, // BSL default
         };
         // Dropped items and the cracks on the block being mined.
         self.entity_vertices.clear();

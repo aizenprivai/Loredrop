@@ -85,11 +85,11 @@ fn http_get_bytes(_url: &str) -> Result<Vec<u8>, String> {
     Err("Modrinth HTTP client is implemented via WinRT HttpClient on Windows/Xbox".into())
 }
 
-/// Searches Modrinth for Minecraft resource packs matching `query`.
-pub fn search_resource_packs(query: &str) -> Result<Vec<ModrinthPack>, String> {
+/// Searches Modrinth for Minecraft projects (`resourcepack` or `shader`) matching `query`.
+fn search_modrinth(project_type: &str, query: &str) -> Result<Vec<ModrinthPack>, String> {
     let q = url_encode(query.trim());
     let url = format!(
-        "https://api.modrinth.com/v2/search?limit=15&index=downloads&facets=%5B%5B%22project_type%3Aresourcepack%22%5D%5D&query={q}"
+        "https://api.modrinth.com/v2/search?limit=25&index=downloads&facets=%5B%5B%22project_type%3A{project_type}%22%5D%5D&query={q}"
     );
     let bytes = http_get_bytes(&url)?;
     let parsed: SearchResponse =
@@ -106,6 +106,16 @@ pub fn search_resource_packs(query: &str) -> Result<Vec<ModrinthPack>, String> {
             downloads: h.downloads,
         })
         .collect())
+}
+
+/// Searches Modrinth for Minecraft resource packs matching `query`.
+pub fn search_resource_packs(query: &str) -> Result<Vec<ModrinthPack>, String> {
+    search_modrinth("resourcepack", query)
+}
+
+/// Searches Modrinth for Minecraft Iris/OptiFine shader packs (Bliss, BSL, Makeup, Ebin, etc.).
+pub fn search_shaders(query: &str) -> Result<Vec<ModrinthPack>, String> {
+    search_modrinth("shader", query)
 }
 
 /// Downloads the latest `.zip` release of a Modrinth resource pack into `packs_dir`.

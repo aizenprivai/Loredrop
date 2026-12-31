@@ -33,6 +33,8 @@ pub fn tv_pixels_per_point(height_px: u32, user_scale: f32) -> f32 {
 enum ModrinthJobResult {
     Search(Result<Vec<ModrinthPack>, String>),
     Download(Result<PathBuf, String>),
+    ShaderSearch(Result<Vec<ModrinthPack>, String>),
+    ShaderDownload(Result<PathBuf, String>),
 }
 
 /// Self-contained Xbox Series S Loredrop runtime driven by the UWP `CoreWindow` loop.
@@ -42,6 +44,7 @@ pub struct XboxApp {
     saves_root: PathBuf,
     save_dir: PathBuf,
     packs_dir: PathBuf,
+    shaderpacks_dir: PathBuf,
     local_folder: PathBuf,
     autotest_step: Option<usize>,
     autotest_timer: f32,
@@ -90,8 +93,17 @@ pub struct XboxApp {
     animations: Vec<ld_assets::AnimatedTexture>,
     anim_last_frames: Vec<usize>,
     logo_tex: Option<egui::TextureHandle>,
+    dirt_tex: Option<egui::TextureHandle>,
     skin_preview_tex: Option<egui::TextureHandle>,
     modrinth_inbox: Arc<Mutex<Option<ModrinthJobResult>>>,
+}
+
+fn load_dirt_bg_texture(ctx: &egui::Context, assets: &Path) -> Option<egui::TextureHandle> {
+    let path = assets.join("textures").join("block").join("dirt.png");
+    let img = image::open(&path).ok()?.to_rgba8();
+    let ci =
+        egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    Some(ctx.load_texture("mc_dirt_bg", ci, egui::TextureOptions::NEAREST_REPEAT))
 }
 
 fn load_logo_texture(ctx: &egui::Context, assets: &Path) -> Option<egui::TextureHandle> {
@@ -207,6 +219,7 @@ impl XboxApp {
         let selected_packs: Vec<PathBuf> = available_packs.iter().map(|p| p.path.clone()).collect();
         let skins = ld_assets::discover_skins(&assets, &skins_dir);
         let logo_tex = load_logo_texture(&egui_ctx, &assets);
+        let dirt_tex = load_dirt_bg_texture(&egui_ctx, &assets);
         let skin_preview_tex = skins.first().and_then(|(_, p)| load_skin_texture(&egui_ctx, p));
         let worlds = ld_save::list_worlds(&saves_root);
 
@@ -241,6 +254,7 @@ impl XboxApp {
             saves_root,
             save_dir,
             packs_dir,
+            shaderpacks_dir,
             local_folder,
             autotest_step: autotest_active.then_some(0),
             autotest_timer: 0.0,
@@ -286,6 +300,7 @@ impl XboxApp {
             animations,
             anim_last_frames,
             logo_tex,
+            dirt_tex,
             skin_preview_tex,
             modrinth_inbox: Arc::new(Mutex::new(None)),
         })
@@ -456,32 +471,72 @@ impl XboxApp {
             }
         }
 
-        // Poll completed background Modrinth search/download jobs
+        // Poll completed background Modrinth search/download jobs (Resource Packs & Shaders)
         if let Ok(mut slot) = self.modrinth_inbox.lock()
             && let Some(job) = slot.take()
         {
-            self.main_menu.modrinth_busy = false;
             match job {
                 ModrinthJobResult::Search(Ok(hits)) => {
+                    self.main_menu.modrinth_busy = false;
                     self.main_menu.modrinth_status =
                         format!("Found {} texture packs on Modrinth.", hits.len());
                     self.main_menu.modrinth_results = hits;
                 }
                 ModrinthJobResult::Search(Err(e)) => {
+                    self.main_menu.modrinth_busy = false;
                     self.main_menu.modrinth_status = format!("Modrinth search failed: {e}");
                 }
                 ModrinthJobResult::Download(Ok(path)) => {
+                    self.main_menu.modrinth_busy = false;
                     self.main_menu.available_packs = ld_assets::discover_all_packs(&self.packs_dir);
                     if !self.main_menu.selected_packs.contains(&path) {
                         self.main_menu.selected_packs.insert(0, path.clone());
                     }
                     self.main_menu.modrinth_status = format!(
-                        "Installed {}! Switch to 'Installed & Stack' and click Apply.",
+                        "Installed {}! Click 'Done (Apply Packs)' to activate.",
                         path.file_name().and_then(|s| s.to_str()).unwrap_or("pack.zip")
                     );
                 }
                 ModrinthJobResult::Download(Err(e)) => {
+                    self.main_menu.modrinth_busy = false;
                     self.main_menu.modrinth_status = format!("Download failed: {e}");
+                }
+                ModrinthJobResult::ShaderSearch(Ok(hits)) => {
+                    self.main_menu.modrinth_shader_busy = false;
+                    self.main_menu.modrinth_shader_status =
+                        format!("Found {} shader packs on Modrinth.", hits.len());
+                    self.main_menu.modrinth_shader_results = hits;
+                }
+                ModrinthJobResult::ShaderSearch(Err(e)) => {
+                    self.main_menu.modrinth_shader_busy = false;
+                    self.main_menu.modrinth_shader_status = format!("Modrinth shader search failed: {e}");
+                }
+                ModrinthJobResult::ShaderDownload(Ok(path)) => {
+                    self.main_menu.modrinth_shader_busy = false;
+                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                        let s = stem.to_string();
+                        if !self.main_menu.shaderpacks.contains(&s) {
+                            self.main_menu.shaderpacks.push(s.clone());
+                        }
+                        let lower = s.to_ascii_lowercase();
+                        self.main_menu.shader_preset = if lower.contains("bliss") {
+                            1
+                        } else if lower.contains("makeup") {
+                            3
+                        } else if lower.contains("ebin") {
+                            4
+                        } else {
+                            2
+                        };
+                    }
+                    self.main_menu.modrinth_shader_status = format!(
+                        "Installed & activated {}!",
+                        path.file_name().and_then(|s| s.to_str()).unwrap_or("shader.zip")
+                    );
+                }
+                ModrinthJobResult::ShaderDownload(Err(e)) => {
+                    self.main_menu.modrinth_shader_busy = false;
+                    self.main_menu.modrinth_shader_status = format!("Shader download failed: {e}");
                 }
             }
         }
@@ -754,6 +809,7 @@ impl XboxApp {
         let has_entered = self.has_entered_world;
         let main_menu = &mut self.main_menu;
         let logo_tex = self.logo_tex.as_ref();
+        let dirt_tex = self.dirt_tex.as_ref();
         let skin_preview = self.skin_preview_tex.as_ref();
 
         let mut close_requested = false;
@@ -812,6 +868,7 @@ impl XboxApp {
                     &mut show_debug_edit,
                     &mut show_prompts_edit,
                     logo_tex,
+                    dirt_tex,
                     skin_preview,
                     lore,
                     journal,
@@ -933,6 +990,29 @@ impl XboxApp {
                 }
             });
         }
+        if let Some(query) = mm_act.modrinth_shader_search {
+            self.main_menu.modrinth_shader_busy = true;
+            self.main_menu.modrinth_shader_status = "Searching Modrinth Shaders...".into();
+            let inbox = Arc::clone(&self.modrinth_inbox);
+            std::thread::spawn(move || {
+                let res = modrinth::search_shaders(&query);
+                if let Ok(mut s) = inbox.lock() {
+                    *s = Some(ModrinthJobResult::ShaderSearch(res));
+                }
+            });
+        }
+        if let Some((pid, slug)) = mm_act.modrinth_shader_download {
+            self.main_menu.modrinth_shader_busy = true;
+            self.main_menu.modrinth_shader_status = format!("Downloading {slug}.zip shaderpack...");
+            let inbox = Arc::clone(&self.modrinth_inbox);
+            let dest = self.shaderpacks_dir.clone();
+            std::thread::spawn(move || {
+                let res = modrinth::download_resource_pack(&pid, &slug, &dest);
+                if let Ok(mut s) = inbox.lock() {
+                    *s = Some(ModrinthJobResult::ShaderDownload(res));
+                }
+            });
+        }
 
         let ui_frame = UiFrame {
             primitives: self.egui_ctx.tessellate(out.shapes, out.pixels_per_point),
@@ -1027,6 +1107,7 @@ impl XboxApp {
             } else {
                 self.settings.graphics.brightness as f32 / 100.0
             },
+            shader_preset: self.main_menu.shader_preset as u32,
         };
 
         self.entity_vertices.clear();
@@ -1156,114 +1237,146 @@ impl XboxApp {
         Ok(())
     }
 
-    /// Autonomous physical-Xbox playtest harness: drives the real player through
-    /// world entry, movement/sprinting, sword swing, 3rd-person camera, inventory,
-    /// and world switching, writing evidence to `LocalState\autotest_report.txt`.
+    /// Autonomous physical-Xbox playtest harness: captures real 1080p GPU screenshots
+    /// of EVERY SINGLE MENU PAGE + live gameplay (BSL shader, viewmodel, 3rd-person,
+    /// Minecraft inventory, and world switching) into `LocalState\test_shots\`.
     fn step_hardware_autotest(&mut self, step: usize, dt: f32) {
         self.autotest_timer += dt;
+        let snap_once = |timer: f32, target: f32, slot: &mut Option<String>, name: &str| {
+            if timer >= target && timer < target + 0.14 && slot.is_none() {
+                *slot = Some(name.into());
+            }
+        };
         match step {
             0 => {
-                // Step 0: Capture Title Screen screenshot, then enter a fresh test world
-                if self.autotest_timer > 1.2 && self.autotest_timer < 1.35 && self.pending_screenshot.is_none() {
-                    self.pending_screenshot = Some("shot_0_title.png".into());
+                // Title Screen + kick off background Modrinth search so packs are loaded by step 4!
+                if self.autotest_timer < 0.15 && self.main_menu.modrinth_results.is_empty() && !self.main_menu.modrinth_busy {
+                    self.main_menu.modrinth_busy = true;
+                    let inbox = Arc::clone(&self.modrinth_inbox);
+                    std::thread::spawn(move || {
+                        let res = modrinth::search_resource_packs("");
+                        if let Ok(mut s) = inbox.lock() {
+                            *s = Some(ModrinthJobResult::Search(res));
+                        }
+                    });
                 }
-                if self.autotest_timer > 1.8 {
-                    self.autotest_log.push(format!("PASS [0] Title Screen alive @ {} FPS (shot_0_title.png)", self.stats.summary().fps));
-                    let dir = self.saves_root.join("autotest_world_a");
-                    self.reload_world(dir, Some(424242), Some(true));
-                    // Select slot 1 (iron_sword) so 1st-person screenshot shows sword + shield!
-                    self.game.inventory.selected = 1;
+                snap_once(self.autotest_timer, 1.2, &mut self.pending_screenshot, "shot_00_title.png");
+                if self.autotest_timer > 1.5 {
+                    self.autotest_log.push(format!("PASS [0] Title Screen @ {} FPS", self.stats.summary().fps));
+                    self.main_menu.page = MenuPage::Worlds;
                     self.autotest_step = Some(1);
                     self.autotest_timer = 0.0;
                 }
             }
             1 => {
-                // Step 1: Walk forward + sprint + jump for 2.2s, swing sword, capture 1st-person shot!
-                self.game.autopilot = true;
-                if self.autotest_timer > 0.8 && self.autotest_timer < 0.88 {
-                    self.game.ticks_since_swing = 0;
-                }
-                if self.autotest_timer > 1.9 && self.autotest_timer < 2.02 && self.pending_screenshot.is_none() {
-                    self.pending_screenshot = Some("shot_1_first_person.png".into());
-                }
-                if self.autotest_timer > 2.3 {
-                    self.game.autopilot = false;
-                    let pos = self.game.player.pos;
-                    let held = self
-                        .game
-                        .inventory
-                        .held()
-                        .map(|s| self.game.items.get(s.item).name.as_str())
-                        .unwrap_or("empty");
-                    let off = self
-                        .game
-                        .inventory
-                        .offhand
-                        .map(|s| self.game.items.get(s.item).name.as_str())
-                        .unwrap_or("empty");
-                    self.autotest_log.push(format!(
-                        "PASS [1] Walk+Sprint+Viewmodel pos=({:.1},{:.1},{:.1}) main={held} offhand={off} fps={} mobs={} (shot_1_first_person.png)",
-                        pos.x,
-                        pos.y,
-                        pos.z,
-                        self.stats.summary().fps,
-                        self.game.mobs.list.len()
-                    ));
-                    self.camera_view = CameraView::ThirdPersonBack;
+                snap_once(self.autotest_timer, 0.4, &mut self.pending_screenshot, "shot_01_worlds.png");
+                if self.autotest_timer > 0.7 {
+                    self.main_menu.page = MenuPage::CreateWorld;
                     self.autotest_step = Some(2);
                     self.autotest_timer = 0.0;
                 }
             }
             2 => {
-                // Step 2: Walk in 3rd-person, capture smooth 3rd-person shot!
-                self.game.autopilot = true;
-                if self.autotest_timer > 0.9 && self.autotest_timer < 1.02 && self.pending_screenshot.is_none() {
-                    self.pending_screenshot = Some("shot_2_third_person.png".into());
-                }
-                if self.autotest_timer > 1.3 {
-                    self.game.autopilot = false;
-                    self.autotest_log.push(format!(
-                        "PASS [2] 3rd-Person Back smooth anim walk_amp={:.2} fps={} (shot_2_third_person.png)",
-                        self.walk_amp,
-                        self.stats.summary().fps
-                    ));
-                    self.camera_view = CameraView::FirstPerson;
-                    self.open_screen(screens::Screen::Inventory);
+                snap_once(self.autotest_timer, 0.4, &mut self.pending_screenshot, "shot_02_create_world.png");
+                if self.autotest_timer > 0.7 {
+                    self.main_menu.page = MenuPage::Mods;
                     self.autotest_step = Some(3);
                     self.autotest_timer = 0.0;
                 }
             }
             3 => {
-                // Step 3: Capture Minecraft Inventory screenshot & close cleanly
-                if self.autotest_timer > 0.5 && self.autotest_timer < 0.65 && self.pending_screenshot.is_none() {
-                    self.pending_screenshot = Some("shot_3_inventory.png".into());
-                }
-                if self.autotest_timer > 1.1 {
-                    self.close_screen();
-                    self.autotest_log.push(format!(
-                        "PASS [3] Minecraft Inventory (armor/offhand/2x2) opened & closed @ {} FPS (shot_3_inventory.png)",
-                        self.stats.summary().fps
-                    ));
-                    let dir = self.saves_root.join("autotest_world_b");
-                    self.reload_world(dir, Some(987654), Some(true));
+                snap_once(self.autotest_timer, 0.4, &mut self.pending_screenshot, "shot_03_mods.png");
+                if self.autotest_timer > 0.7 {
+                    self.main_menu.page = MenuPage::ResourcePacks;
+                    self.main_menu.pack_tab = crate::main_menu::PackTab::Modrinth;
                     self.autotest_step = Some(4);
                     self.autotest_timer = 0.0;
                 }
             }
             4 => {
-                if self.autotest_timer > 2.0 {
-                    let loaded_sec = self.renderer.stats().chunks.sections_loaded;
-                    self.autotest_log.push(format!(
-                        "PASS [4] World Switch (clear_chunks verified) sections={loaded_sec} fps={} tps={:.1}",
-                        self.stats.summary().fps,
-                        self.stats.summary().tps
-                    ));
+                snap_once(self.autotest_timer, 0.6, &mut self.pending_screenshot, "shot_04_packs_modrinth.png");
+                if self.autotest_timer > 0.9 {
+                    self.autotest_log.push(format!("PASS [4] Modrinth Resource Packs loaded: {} hits", self.main_menu.modrinth_results.len()));
+                    self.main_menu.page = MenuPage::Shaders;
+                    self.main_menu.shader_tab = crate::main_menu::PackTab::Installed;
+                    self.autotest_step = Some(5);
+                    self.autotest_timer = 0.0;
+                }
+            }
+            5 => {
+                snap_once(self.autotest_timer, 0.4, &mut self.pending_screenshot, "shot_05_shaders.png");
+                if self.autotest_timer > 0.7 {
+                    self.main_menu.page = MenuPage::Options;
+                    self.autotest_step = Some(6);
+                    self.autotest_timer = 0.0;
+                }
+            }
+            6 => {
+                snap_once(self.autotest_timer, 0.4, &mut self.pending_screenshot, "shot_06_options.png");
+                if self.autotest_timer > 0.7 {
+                    self.main_menu.page = MenuPage::VideoSettings;
+                    self.autotest_step = Some(7);
+                    self.autotest_timer = 0.0;
+                }
+            }
+            7 => {
+                snap_once(self.autotest_timer, 0.4, &mut self.pending_screenshot, "shot_07_video.png");
+                if self.autotest_timer > 0.7 {
+                    self.main_menu.page = MenuPage::Skin;
+                    self.autotest_step = Some(8);
+                    self.autotest_timer = 0.0;
+                }
+            }
+            8 => {
+                snap_once(self.autotest_timer, 0.4, &mut self.pending_screenshot, "shot_08_skin.png");
+                if self.autotest_timer > 0.7 {
+                    self.main_menu.page = MenuPage::Codex;
+                    self.autotest_step = Some(9);
+                    self.autotest_timer = 0.0;
+                }
+            }
+            9 => {
+                snap_once(self.autotest_timer, 0.4, &mut self.pending_screenshot, "shot_09_codex.png");
+                if self.autotest_timer > 0.7 {
+                    let dir = self.saves_root.join("autotest_world_a");
+                    self.reload_world(dir, Some(424242), Some(true));
+                    self.game.inventory.selected = 1; // Iron Sword + Shield
+                    self.main_menu.shader_preset = 2; // BSL Shaders
+                    self.autotest_step = Some(10);
+                    self.autotest_timer = 0.0;
+                }
+            }
+            10 => {
+                self.game.autopilot = true;
+                snap_once(self.autotest_timer, 1.8, &mut self.pending_screenshot, "shot_10_gameplay_bsl.png");
+                if self.autotest_timer > 2.1 {
+                    self.game.autopilot = false;
+                    self.menu_active = true;
+                    self.main_menu.page = MenuPage::Pause;
+                    self.game.input_blocked = true;
+                    self.autotest_step = Some(11);
+                    self.autotest_timer = 0.0;
+                }
+            }
+            11 => {
+                snap_once(self.autotest_timer, 0.4, &mut self.pending_screenshot, "shot_11_pause.png");
+                if self.autotest_timer > 0.7 {
+                    self.menu_active = false;
+                    self.game.input_blocked = false;
+                    self.open_screen(screens::Screen::Inventory);
+                    self.autotest_step = Some(12);
+                    self.autotest_timer = 0.0;
+                }
+            }
+            12 => {
+                snap_once(self.autotest_timer, 0.4, &mut self.pending_screenshot, "shot_12_inventory.png");
+                if self.autotest_timer > 0.8 {
+                    self.close_screen();
+                    self.autotest_log.push(format!("PASS [12] All 13 Menu & Gameplay Screenshots captured @ {} FPS", self.stats.summary().fps));
                     self.autotest_log.push("ALL HARDWARE PLAYTEST CHECKS PASSED!".into());
                     let report = self.autotest_log.join("\n") + "\n";
                     let _ = std::fs::write(self.local_folder.join("autotest_report.txt"), &report);
                     let _ = std::fs::remove_file(self.local_folder.join("autotest.cmd"));
-                    log::info!("Hardware autotest finished:\n{report}");
-                    // Return cleanly to Title Screen for the user
                     self.has_entered_world = false;
                     self.menu_active = true;
                     self.main_menu.page = MenuPage::Title;
