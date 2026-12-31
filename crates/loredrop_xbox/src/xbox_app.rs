@@ -46,6 +46,7 @@ pub struct XboxApp {
     autotest_step: Option<usize>,
     autotest_timer: f32,
     autotest_log: Vec<String>,
+    pending_screenshot: Option<String>,
     input: InputState,
     gamepad: GamepadDriver,
     game: Game,
@@ -244,6 +245,7 @@ impl XboxApp {
             autotest_step: autotest_active.then_some(0),
             autotest_timer: 0.0,
             autotest_log: Vec::new(),
+            pending_screenshot: None,
             input: InputState::new(),
             gamepad: GamepadDriver::new(),
             game,
@@ -1130,7 +1132,20 @@ impl XboxApp {
             })
         });
 
-        let _ = self.renderer.render(&params, Some(ui_frame), false)?;
+        let want_shot = self.pending_screenshot.take();
+        let shot = self.renderer.render(&params, Some(ui_frame), want_shot.is_some())?;
+        if let (Some(fname), Some(img)) = (want_shot, shot) {
+            let shots_dir = self.local_folder.join("test_shots");
+            let _ = std::fs::create_dir_all(&shots_dir);
+            let out_path = shots_dir.join(&fname);
+            if let Some(buf) = image::RgbaImage::from_raw(img.width, img.height, img.rgba) {
+                if let Err(e) = buf.save(&out_path) {
+                    log::warn!("autotest screenshot save failed ({fname}): {e}");
+                } else {
+                    log::info!("autotest screenshot saved: {} ({}x{})", out_path.display(), img.width, img.height);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1141,22 +1156,30 @@ impl XboxApp {
         self.autotest_timer += dt;
         match step {
             0 => {
-                // Step 0: Enter a fresh test world
-                if self.autotest_timer > 1.5 {
-                    self.autotest_log.push(format!("PASS [0] Title Screen alive @ {} FPS", self.stats.summary().fps));
+                // Step 0: Capture Title Screen screenshot, then enter a fresh test world
+                if self.autotest_timer > 1.2 && self.autotest_timer < 1.35 && self.pending_screenshot.is_none() {
+                    self.pending_screenshot = Some("shot_0_title.png".into());
+                }
+                if self.autotest_timer > 1.8 {
+                    self.autotest_log.push(format!("PASS [0] Title Screen alive @ {} FPS (shot_0_title.png)", self.stats.summary().fps));
                     let dir = self.saves_root.join("autotest_world_a");
                     self.reload_world(dir, Some(424242), Some(true));
+                    // Select slot 1 (iron_sword) so 1st-person screenshot shows sword + shield!
+                    self.game.inventory.selected = 1;
                     self.autotest_step = Some(1);
                     self.autotest_timer = 0.0;
                 }
             }
             1 => {
-                // Step 1: Walk forward + sprint + jump for 2.2s & swing iron sword!
+                // Step 1: Walk forward + sprint + jump for 2.2s, swing sword, capture 1st-person shot!
                 self.game.autopilot = true;
                 if self.autotest_timer > 0.8 && self.autotest_timer < 0.88 {
                     self.game.ticks_since_swing = 0;
                 }
-                if self.autotest_timer > 2.2 {
+                if self.autotest_timer > 1.9 && self.autotest_timer < 2.02 && self.pending_screenshot.is_none() {
+                    self.pending_screenshot = Some("shot_1_first_person.png".into());
+                }
+                if self.autotest_timer > 2.3 {
                     self.game.autopilot = false;
                     let pos = self.game.player.pos;
                     let held = self
@@ -1172,26 +1195,28 @@ impl XboxApp {
                         .map(|s| self.game.items.get(s.item).name.as_str())
                         .unwrap_or("empty");
                     self.autotest_log.push(format!(
-                        "PASS [1] Walk+Sprint+Viewmodel pos=({:.1},{:.1},{:.1}) main={held} offhand={off} fps={} mobs={}",
+                        "PASS [1] Walk+Sprint+Viewmodel pos=({:.1},{:.1},{:.1}) main={held} offhand={off} fps={} mobs={} (shot_1_first_person.png)",
                         pos.x,
                         pos.y,
                         pos.z,
                         self.stats.summary().fps,
                         self.game.mobs.list.len()
                     ));
-                    // Switch to 3rd person back
                     self.camera_view = CameraView::ThirdPersonBack;
                     self.autotest_step = Some(2);
                     self.autotest_timer = 0.0;
                 }
             }
             2 => {
-                // Step 2: Walk in 3rd-person to exercise smooth limb animation
+                // Step 2: Walk in 3rd-person, capture smooth 3rd-person shot!
                 self.game.autopilot = true;
-                if self.autotest_timer > 1.2 {
+                if self.autotest_timer > 0.9 && self.autotest_timer < 1.02 && self.pending_screenshot.is_none() {
+                    self.pending_screenshot = Some("shot_2_third_person.png".into());
+                }
+                if self.autotest_timer > 1.3 {
                     self.game.autopilot = false;
                     self.autotest_log.push(format!(
-                        "PASS [2] 3rd-Person Back smooth anim walk_amp={:.2} fps={}",
+                        "PASS [2] 3rd-Person Back smooth anim walk_amp={:.2} fps={} (shot_2_third_person.png)",
                         self.walk_amp,
                         self.stats.summary().fps
                     ));
@@ -1202,14 +1227,16 @@ impl XboxApp {
                 }
             }
             3 => {
-                // Step 3: Verify new Minecraft Inventory screen opens & closes cleanly
-                if self.autotest_timer > 1.0 {
+                // Step 3: Capture Minecraft Inventory screenshot & close cleanly
+                if self.autotest_timer > 0.5 && self.autotest_timer < 0.65 && self.pending_screenshot.is_none() {
+                    self.pending_screenshot = Some("shot_3_inventory.png".into());
+                }
+                if self.autotest_timer > 1.1 {
                     self.close_screen();
                     self.autotest_log.push(format!(
-                        "PASS [3] Minecraft Inventory (armor/offhand/2x2) opened & closed @ {} FPS",
+                        "PASS [3] Minecraft Inventory (armor/offhand/2x2) opened & closed @ {} FPS (shot_3_inventory.png)",
                         self.stats.summary().fps
                     ));
-                    // Step 4: Switch to second world to verify clear_chunks() (zero ghost blocks!)
                     let dir = self.saves_root.join("autotest_world_b");
                     self.reload_world(dir, Some(987654), Some(true));
                     self.autotest_step = Some(4);
