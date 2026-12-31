@@ -114,6 +114,8 @@ pub struct MainMenuState {
     pub modrinth_shader_results: Vec<ModrinthPack>,
     pub modrinth_shader_status: String,
     pub modrinth_shader_busy: bool,
+    /// Status string from `ld_render::iris::load_iris_zip` for the active Iris `.zip` pack.
+    pub iris_status: String,
     pub skins: Vec<(String, PathBuf)>,
     pub selected_skin: usize,
     pub skin_preview_yaw: f32,
@@ -147,6 +149,7 @@ impl Default for MainMenuState {
             modrinth_shader_results: Vec::new(),
             modrinth_shader_status: "Pick Bliss, BSL, Makeup or Ebin below, or search Modrinth Shaders!".into(),
             modrinth_shader_busy: false,
+            iris_status: "2048x2048 Dynamic Sun Shadows + Iris GLSL->WGSL (naga) Ready".into(),
             skins: Vec::new(),
             selected_skin: 0,
             skin_preview_yaw: 0.0,
@@ -1208,8 +1211,8 @@ fn draw_shaders(
     let (body, footer) = paint_mc_subscreen_chrome(
         ctx,
         dirt_tex,
-        "Shader Packs (Iris / Loredrop GPU)",
-        Some(&format!("Active Shader: {active_name}  ·  120 FPS DirectX 12")),
+        "Shader Packs (Iris GLSL->WGSL + 2048px Shadows)",
+        Some(&format!("Active: {active_name}  ·  {}", st.iris_status)),
     );
 
     egui::Area::new(egui::Id::unique("mc_shaders_body"))
@@ -1494,7 +1497,7 @@ fn draw_codex(
                                         ui.label(RichText::new(*text).size(12.5).color(Color32::from_gray(235)));
                                     } else {
                                         ui.label(
-                                            RichText::new(format!("◈ Undiscovered Stele #{}. Explore ruins of this era to awaken its resonance.", idx + 1))
+                                            RichText::new(format!("[*] Undiscovered Stele #{}. Explore ruins of this era to awaken its resonance.", idx + 1))
                                                 .size(12.0)
                                                 .italics()
                                                 .color(Color32::from_gray(140)),

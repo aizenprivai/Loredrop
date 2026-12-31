@@ -513,6 +513,15 @@ impl XboxApp {
                 }
                 ModrinthJobResult::ShaderDownload(Ok(path)) => {
                     self.main_menu.modrinth_shader_busy = false;
+                    // Run real Iris .zip loader + naga GLSL->WGSL transpiler!
+                    match ld_render::iris::load_iris_zip(&path) {
+                        Ok(iris_pack) => {
+                            self.main_menu.iris_status = iris_pack.status.clone();
+                        }
+                        Err(e) => {
+                            self.main_menu.iris_status = format!("Iris parse note: {e}");
+                        }
+                    }
                     if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                         let s = stem.to_string();
                         if !self.main_menu.shaderpacks.contains(&s) {
@@ -877,7 +886,9 @@ impl XboxApp {
                     stats_summary.fps,
                 );
             }
-            if show_prompts_edit {
+            if show_prompts_edit
+                && (!menu_active || matches!(main_menu.page, MenuPage::Title | MenuPage::Pause))
+            {
                 crate::console_ui::draw_controller_prompts(ui.ctx(), menu_open, safe_inset_pts);
             }
             if menu_open {

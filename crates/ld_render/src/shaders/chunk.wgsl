@@ -13,11 +13,14 @@ struct Camera {
     glow: vec4<f32>,
     sun: vec4<f32>,
     misc: vec4<f32>,
+    light_view_proj: mat4x4<f32>,
 };
 @group(0) @binding(0) var<uniform> cam: Camera;
 
 @group(1) @binding(0) var block_textures: texture_2d_array<f32>;
 @group(1) @binding(1) var block_sampler: sampler;
+@group(1) @binding(2) var shadow_map: texture_depth_2d;
+@group(1) @binding(3) var shadow_sampler: sampler_comparison;
 
 struct VertexOut {
     @builtin(position) clip: vec4<f32>,
@@ -226,10 +229,38 @@ fn finish_color(in: VertexOut, linear_rgb: vec3<f32>, alpha: f32) -> vec4<f32> {
     return vec4<f32>(c, alpha);
 }
 
+// 3x3 hardware PCF soft shadow lookup from the 2048x2048 sun shadow map (shadowtex0).
+fn sample_sun_shadow(rel_pos: vec3<f32>, n: vec3<f32>, sky_factor: f32) -> f32 {
+    if (shader_id() == 0u || sky_factor < 0.05) {
+        return 1.0;
+    }
+    let sc = cam.light_view_proj * vec4<f32>(rel_pos + n * 0.06, 1.0);
+    let ndc = sc.xyz / sc.w;
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, -ndc.y * 0.5 + 0.5);
+    let depth = ndc.z - 0.0018;
+    let in_bounds = uv.x >= 0.01 && uv.x <= 0.99 && uv.y >= 0.01 && uv.y <= 0.99 && depth > 0.0 && depth < 1.0;
+    let texel = 1.0 / 2048.0;
+    var acc = 0.0;
+    for (var dy = -1; dy <= 1; dy++) {
+        for (var dx = -1; dx <= 1; dx++) {
+            let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.4;
+            acc += textureSampleCompare(shadow_map, shadow_sampler, clamp(uv + off, vec2<f32>(0.0), vec2<f32>(1.0)), clamp(depth, 0.0, 1.0));
+        }
+    }
+    let pcf = acc / 9.0;
+    // Fade smoothly near the edge of the 84-block shadow frustum
+    let edge = max(abs(ndc.x), abs(ndc.y));
+    let fade = 1.0 - smoothstep(0.82, 0.98, edge);
+    let shadow_lit = select(1.0, pcf, in_bounds);
+    // Keep cool ambient sky light in cast shadows (never pitch black!)
+    return mix(1.0, mix(0.36, 1.0, shadow_lit), fade * cam.misc.y);
+}
+
 @fragment
 fn fs_opaque(in: VertexOut) -> @location(0) vec4<f32> {
     let texel = textureSample(block_textures, block_sampler, in.uv, in.layer);
-    return finish_color(in, texel.rgb * in.color * in.light * in.lit, 1.0);
+    let sh = sample_sun_shadow(in.rel_pos, in.normal, in.sky_factor);
+    return finish_color(in, texel.rgb * in.color * in.light * in.lit * sh, 1.0);
 }
 
 @fragment
@@ -238,7 +269,8 @@ fn fs_cutout(in: VertexOut) -> @location(0) vec4<f32> {
     if (texel.a < 0.5) {
         discard;
     }
-    return finish_color(in, texel.rgb * in.color * in.light * in.lit, 1.0);
+    let sh = sample_sun_shadow(in.rel_pos, in.normal, in.sky_factor);
+    return finish_color(in, texel.rgb * in.color * in.light * in.lit * sh, 1.0);
 }
 
 @fragment

@@ -25,6 +25,7 @@ pollster = { workspace = true }
 ld_core = { workspace = true }
 ld_mesh = { workspace = true }
 ahash = { workspace = true }
+zip = { workspace = true }
+naga = { version = "30", features = ["glsl-in", "wgsl-in", "wgsl-out"] }
 
 [dev-dependencies]
-naga = { version = "30", features = ["wgsl-in"] }

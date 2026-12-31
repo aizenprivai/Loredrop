@@ -16,6 +16,7 @@
 mod camera;
 mod chunks;
 mod gpu;
+pub mod iris;
 mod mesh;
 mod screenshot;
 
@@ -120,6 +121,7 @@ struct CameraUniform {
     glow: [f32; 4],
     sun: [f32; 4],
     misc: [f32; 4],
+    light_view_proj: [[f32; 4]; 4],
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -491,6 +493,29 @@ impl Renderer {
         let lin = |c: [f32; 3]| [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2), 1.0];
         let mut g_tint = lin(frame.grass_tint);
         g_tint[3] = frame.shader_preset as f32;
+        // Build sun orthographic light_view_proj matrix for real 2048x2048 dynamic cast shadows!
+        let raw_sun = frame.sky.map_or(glam::Vec3::new(0.4, 0.85, 0.35), |s| glam::Vec3::from(s.sun_dir));
+        let sun_dir = if raw_sun.y > 0.08 { raw_sun.normalize() } else { (-raw_sun).normalize() };
+        let up_ref = if sun_dir.y.abs() > 0.95 { glam::Vec3::Z } else { glam::Vec3::Y };
+        let eye_l = sun_dir * 96.0;
+        let f_l = (-eye_l).normalize();
+        let s_l = f_l.cross(up_ref).normalize();
+        let u_l = s_l.cross(f_l);
+        let light_view = glam::Mat4::from_cols(
+            glam::Vec4::new(s_l.x, u_l.x, -f_l.x, 0.0),
+            glam::Vec4::new(s_l.y, u_l.y, -f_l.y, 0.0),
+            glam::Vec4::new(s_l.z, u_l.z, -f_l.z, 0.0),
+            glam::Vec4::new(-s_l.dot(eye_l), -u_l.dot(eye_l), f_l.dot(eye_l), 1.0),
+        );
+        // Orthographic RH mapping [-84..84, -84..84, near=1..far=220] -> z in [0..1]
+        let (r_o, n_o, f_o) = (84.0f32, 1.0f32, 220.0f32);
+        let light_proj = glam::Mat4::from_cols(
+            glam::Vec4::new(1.0 / r_o, 0.0, 0.0, 0.0),
+            glam::Vec4::new(0.0, 1.0 / r_o, 0.0, 0.0),
+            glam::Vec4::new(0.0, 0.0, -1.0 / (f_o - n_o), 0.0),
+            glam::Vec4::new(0.0, 0.0, -n_o / (f_o - n_o), 1.0),
+        );
+        let light_view_proj = (light_proj * light_view).to_cols_array_2d();
         let cam = CameraUniform {
             view_proj: view_proj.to_cols_array_2d(),
             fog_color: [sky_lin[0], sky_lin[1], sky_lin[2], 1.0],
@@ -518,6 +543,7 @@ impl Renderer {
                 if frame.sky.is_some() { 1.0 } else { 0.0 },
                 frame.brightness.clamp(0.0, 1.0),
             ],
+            light_view_proj,
         };
         self.draw_sky = frame.sky.is_some();
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&cam));
@@ -582,6 +608,10 @@ impl Renderer {
             ui_draw = Some((ui.primitives, screen));
         }
 
+        // Real 2048x2048 dynamic sun shadow pass (when any Iris/shader profile is active)
+        if frame.shader_preset > 0 {
+            self.chunks.draw_shadow_pass(&mut encoder, &self.camera_bind_group, &visible);
+        }
         let stats = self.encode_frame(&mut encoder, &targets, clear, ui_draw.as_ref(), &visible);
 
         // --- Optional screenshot ---

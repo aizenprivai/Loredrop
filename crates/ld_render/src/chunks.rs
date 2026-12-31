@@ -68,6 +68,9 @@ pub(crate) struct ChunkRenderer {
     opaque_pipeline: wgpu::RenderPipeline,
     cutout_pipeline: wgpu::RenderPipeline,
     translucent_pipeline: wgpu::RenderPipeline,
+    shadow_pipeline: wgpu::RenderPipeline,
+    shadow_view: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
     texture_layout: wgpu::BindGroupLayout,
     block_texture: wgpu::Texture,
     block_texture_size: u32,
@@ -110,6 +113,22 @@ impl ChunkRenderer {
                     binding: 1,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
             ],
@@ -270,11 +289,72 @@ impl ChunkRenderer {
         let cutout_pipeline = pipeline("chunk cutout", "fs_cutout", false);
         let translucent_pipeline = pipeline("chunk translucent", "fs_translucent", true);
 
-        // Until real textures arrive, bind a tiny placeholder (2 layers: the
-        // OpenGL backend treats 1-layer arrays as plain 2D textures).
+        // Real 2048x2048 dynamic sun shadow map (shadowtex0)
+        let shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("sun shadow map"),
+            size: wgpu::Extent3d { width: 2048, height: 2048, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_view = shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("sun shadow comparison sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
+            ..Default::default()
+        });
+        let shadow_shader = device.create_shader_module(wgpu::include_wgsl!("shaders/shadow.wgsl"));
+        let shadow_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow pipeline layout"),
+            bind_group_layouts: &[Some(camera_layout)],
+            immediate_size: 0,
+        });
+        let shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("chunk shadow"),
+            layout: Some(&shadow_layout),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState { constant: 2, slope_scale: 2.0, clamp: 0.0 },
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+
         let placeholder = vec![vec![255u8; 4]; 2];
-        let (block_texture, block_mip_count, texture_bind_group) =
-            Self::make_texture_bind_group(device, None, &texture_layout, 1, &placeholder, 1);
+        let (block_texture, block_mip_count, texture_bind_group) = Self::make_texture_bind_group(
+            device,
+            None,
+            &texture_layout,
+            &shadow_view,
+            &shadow_sampler,
+            1,
+            &placeholder,
+            1,
+        );
         let quad_capacity = 16_384;
         let quad_indices = Self::make_quad_indices(device, quad_capacity);
         let instance_capacity = 4096;
@@ -291,6 +371,9 @@ impl ChunkRenderer {
             opaque_pipeline,
             cutout_pipeline,
             translucent_pipeline,
+            shadow_pipeline,
+            shadow_view,
+            shadow_sampler,
             texture_layout,
             block_texture,
             block_texture_size: 1,
@@ -330,10 +413,13 @@ impl ChunkRenderer {
     }
 
     /// Builds the texture array + mipmaps and its bind group.
+    #[allow(clippy::too_many_arguments)]
     fn make_texture_bind_group(
         device: &wgpu::Device,
         queue: Option<&wgpu::Queue>,
         layout: &wgpu::BindGroupLayout,
+        shadow_view: &wgpu::TextureView,
+        shadow_sampler: &wgpu::Sampler,
         size: u32,
         layers: &[Vec<u8>],
         mip_levels: u32,
@@ -385,6 +471,8 @@ impl ChunkRenderer {
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(shadow_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(shadow_sampler) },
             ],
         });
         (texture, mip_count, bg)
@@ -402,6 +490,8 @@ impl ChunkRenderer {
             device,
             Some(queue),
             &self.texture_layout,
+            &self.shadow_view,
+            &self.shadow_sampler,
             size,
             layers,
             mip_levels,
@@ -563,6 +653,41 @@ impl ChunkRenderer {
             mesh_bytes: self.mesh_bytes,
         };
         visible.into_iter().map(|v| v.1).collect()
+    }
+
+    /// Renders all visible opaque & cutout chunk sections into the 2048×2048 sun shadow map.
+    pub fn draw_shadow_pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        camera_group: &wgpu::BindGroup,
+        visible: &[SectionPos],
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sun shadow pass"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.shadow_view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        pass.set_pipeline(&self.shadow_pipeline);
+        pass.set_bind_group(0, camera_group, &[]);
+        pass.set_index_buffer(self.quad_indices.slice(..), wgpu::IndexFormat::Uint32);
+        for (i, pos) in visible.iter().enumerate() {
+            let Some(s) = self.sections.get(pos) else { continue };
+            let count = s.opaque_quads + s.cutout_quads;
+            if count == 0 {
+                continue;
+            }
+            pass.set_vertex_buffer(0, s.buffer.slice(..));
+            let inst = i as u64 * INSTANCE_STRIDE;
+            pass.set_vertex_buffer(1, self.instances.slice(inst..inst + INSTANCE_STRIDE));
+            pass.draw_indexed(0..count * 6, 0, 0..1);
+        }
     }
 
     /// Records draw calls for the visible sections (from [`prepare`](Self::prepare)).
