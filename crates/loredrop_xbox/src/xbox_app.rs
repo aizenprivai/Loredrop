@@ -2,7 +2,7 @@
 //! Modrinth Resource Pack Stacker, Skin Viewer + F5 3rd-Person Camera, and 120 FPS pacer.
 
 use crate::console_ui::PerfMode;
-use crate::gamepad::{GamepadDriver, poll_primary_gamepad};
+use crate::gamepad::{GamepadDriver, RumbleDriver, poll_primary_gamepad};
 use crate::main_menu::{MainMenuState, MenuPage};
 use crate::modrinth::{self, ModrinthPack};
 use crate::player_model::{self, CameraView};
@@ -45,7 +45,10 @@ pub struct XboxApp {
     save_dir: PathBuf,
     packs_dir: PathBuf,
     shaderpacks_dir: PathBuf,
+    datapacks_dir: PathBuf,
     local_folder: PathBuf,
+    iris_config: ld_render::iris::IrisRenderConfig,
+    rumble: RumbleDriver,
     autotest_step: Option<usize>,
     autotest_timer: f32,
     autotest_log: Vec<String>,
@@ -98,6 +101,22 @@ pub struct XboxApp {
     modrinth_inbox: Arc<Mutex<Option<ModrinthJobResult>>>,
 }
 
+fn discover_datapacks(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if (p.is_dir() || p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip")))
+                && let Some(n) = p.file_name().and_then(|s| s.to_str())
+            {
+                out.push(n.to_string());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
 fn load_dirt_bg_texture(ctx: &egui::Context, assets: &Path) -> Option<egui::TextureHandle> {
     let path = assets.join("textures").join("block").join("dirt.png");
     let img = image::open(&path).ok()?.to_rgba8();
@@ -141,21 +160,14 @@ impl XboxApp {
         let packs_dir = local_folder.join("resourcepacks");
         let skins_dir = local_folder.join("skins");
         let shaderpacks_dir = local_folder.join("shaderpacks");
+        let datapacks_dir = local_folder.join("datapacks");
         let _ = std::fs::create_dir_all(&saves_root);
         let _ = std::fs::create_dir_all(&packs_dir);
         let _ = std::fs::create_dir_all(&skins_dir);
         let _ = std::fs::create_dir_all(&shaderpacks_dir);
-        let mut shaderpacks = Vec::new();
-        if let Ok(rd) = std::fs::read_dir(&shaderpacks_dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("zip"))
-                    && let Some(n) = p.file_stem().and_then(|s| s.to_str())
-                {
-                    shaderpacks.push(n.to_string());
-                }
-            }
-        }
+        let _ = std::fs::create_dir_all(&datapacks_dir);
+        let shaderpacks = ld_render::iris::discover_iris_zips(&shaderpacks_dir);
+        let datapacks = discover_datapacks(&datapacks_dir);
         let autotest_active = local_folder.join("autotest.cmd").is_file();
 
         let mut settings = settings_file::load_or_create(&settings_path);
@@ -229,9 +241,16 @@ impl XboxApp {
             available_packs,
             selected_packs,
             shaderpacks,
+            datapacks,
             skins,
             ..Default::default()
         };
+        if !main_menu.shaderpacks.is_empty() {
+            main_menu.iris_status = format!(
+                "Off (Vanilla) · {} downloaded Iris .zip pack(s) ready",
+                main_menu.shaderpacks.len()
+            );
+        }
         if !main_menu.worlds.is_empty() {
             main_menu.selected_world = Some(0);
         }
@@ -255,7 +274,10 @@ impl XboxApp {
             save_dir,
             packs_dir,
             shaderpacks_dir,
+            datapacks_dir,
             local_folder,
+            iris_config: ld_render::iris::IrisRenderConfig::off(),
+            rumble: RumbleDriver::default(),
             autotest_step: autotest_active.then_some(0),
             autotest_timer: 0.0,
             autotest_log: Vec::new(),
@@ -313,8 +335,14 @@ impl XboxApp {
         }
     }
 
+    /// True when the automated visual playtest harness is no longer active.
+    pub fn autotest_finished(&self) -> bool {
+        self.autotest_step.is_none()
+    }
+
     /// Persists settings AND the Phase 9 world save cleanly on UWP `Suspending`.
     pub fn on_suspend(&self) {
+        crate::gamepad::set_primary_vibration(0.0, 0.0);
         log::info!("UWP Suspending: flushing settings & world save");
         settings_file::save(&self.settings_path, &self.settings);
         if self.has_entered_world {
@@ -323,6 +351,76 @@ impl XboxApp {
                 log::warn!("Could not save world to {}: {e}", self.save_dir.display());
             }
         }
+    }
+
+    /// Loads and activates a real downloaded Iris `.zip` shaderpack (`Some(path)`),
+    /// or disables shaders (`None`) to return cleanly to Vanilla Classic.
+    fn activate_iris_shader_pack(&mut self, pack: Option<PathBuf>) {
+        match pack {
+            None => {
+                self.iris_config = ld_render::iris::IrisRenderConfig::off();
+                self.main_menu.active_shader_pack = None;
+                self.main_menu.iris_status = format!(
+                    "Off (Vanilla) · {} downloaded Iris .zip pack(s) ready",
+                    self.main_menu.shaderpacks.len()
+                );
+                log::info!("Iris shaders disabled (Vanilla Classic)");
+            }
+            Some(path) => match ld_render::iris::load_iris_zip(&path) {
+                Ok(loaded) => {
+                    self.iris_config = loaded.to_render_config();
+                    self.main_menu.active_shader_pack = Some(path);
+                    self.main_menu.iris_status = format!(
+                        "{} · sunRot={:.0} deg · shadowDist={:.0}m",
+                        loaded.status,
+                        self.iris_config.sun_path_rotation_deg,
+                        self.iris_config.shadow_distance
+                    );
+                    log::info!("Activated Iris .zip shaderpack: {}", self.main_menu.iris_status);
+                }
+                Err(e) => {
+                    self.iris_config = ld_render::iris::IrisRenderConfig::off();
+                    self.main_menu.active_shader_pack = None;
+                    self.main_menu.iris_status = format!("Failed to load Iris .zip: {e}");
+                    log::warn!("Iris .zip load error: {e}");
+                }
+            },
+        }
+    }
+
+    /// Phase 13: Hot-reloads custom TOML data packs from `LocalState\datapacks\`.
+    fn reload_datapacks(&mut self) {
+        self.main_menu.datapacks = discover_datapacks(&self.datapacks_dir);
+        let mut applied = 0usize;
+        for name in &self.main_menu.datapacks {
+            let dir = self.datapacks_dir.join(name);
+            let lore_file = dir.join("lore.toml");
+            if lore_file.is_file()
+                && let Ok(raw) = std::fs::read_to_string(&lore_file)
+                && let Ok(custom_lore) = ld_assets::parse_lore(&raw)
+            {
+                self.game.lore = std::sync::Arc::new(custom_lore);
+                applied += 1;
+            }
+            let recipes_file = dir.join("recipes.toml");
+            if recipes_file.is_file()
+                && let Ok(raw) = std::fs::read_to_string(&recipes_file)
+                && let Ok(book) = ld_game::RecipeBook::from_toml(&raw, &self.game.items)
+            {
+                self.game.recipes = std::sync::Arc::new(book);
+                applied += 1;
+            }
+        }
+        self.main_menu.datapacks_status = if self.main_menu.datapacks.is_empty() {
+            "0 data packs found in LocalState\\datapacks\\".into()
+        } else {
+            format!(
+                "Loaded {} data pack(s) ({} TOML override(s) applied live!)",
+                self.main_menu.datapacks.len(),
+                applied
+            )
+        };
+        log::info!("datapacks: {}", self.main_menu.datapacks_status);
     }
 
     fn reload_world(&mut self, target_dir: PathBuf, seed_override: Option<u64>, creative: Option<bool>) {
@@ -472,9 +570,8 @@ impl XboxApp {
         }
 
         // Poll completed background Modrinth search/download jobs (Resource Packs & Shaders)
-        if let Ok(mut slot) = self.modrinth_inbox.lock()
-            && let Some(job) = slot.take()
-        {
+        let completed_job = self.modrinth_inbox.lock().ok().and_then(|mut s| s.take());
+        if let Some(job) = completed_job {
             match job {
                 ModrinthJobResult::Search(Ok(hits)) => {
                     self.main_menu.modrinth_busy = false;
@@ -513,31 +610,8 @@ impl XboxApp {
                 }
                 ModrinthJobResult::ShaderDownload(Ok(path)) => {
                     self.main_menu.modrinth_shader_busy = false;
-                    // Run real Iris .zip loader + naga GLSL->WGSL transpiler!
-                    match ld_render::iris::load_iris_zip(&path) {
-                        Ok(iris_pack) => {
-                            self.main_menu.iris_status = iris_pack.status.clone();
-                        }
-                        Err(e) => {
-                            self.main_menu.iris_status = format!("Iris parse note: {e}");
-                        }
-                    }
-                    if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                        let s = stem.to_string();
-                        if !self.main_menu.shaderpacks.contains(&s) {
-                            self.main_menu.shaderpacks.push(s.clone());
-                        }
-                        let lower = s.to_ascii_lowercase();
-                        self.main_menu.shader_preset = if lower.contains("bliss") {
-                            1
-                        } else if lower.contains("makeup") {
-                            3
-                        } else if lower.contains("ebin") {
-                            4
-                        } else {
-                            2
-                        };
-                    }
+                    self.main_menu.shaderpacks = ld_render::iris::discover_iris_zips(&self.shaderpacks_dir);
+                    self.activate_iris_shader_pack(Some(path.clone()));
                     self.main_menu.modrinth_shader_status = format!(
                         "Installed & activated {}!",
                         path.file_name().and_then(|s| s.to_str()).unwrap_or("shader.zip")
@@ -636,12 +710,27 @@ impl XboxApp {
         let yaw_follow = if horiz_speed > 0.01 { 10.0 } else { 4.0 };
         self.body_yaw = (self.body_yaw + dyaw * (dt_s * yaw_follow).min(1.0)).rem_euclid(360.0);
 
-        // --- Audio ---
+        // --- Audio & Phase 15 #15 Xbox Controller Rumble ---
         self.audio.set_rain_level(self.game.weather.rain_level);
         for ev in self.game.sound_events.drain(..) {
+            if matches!(ev, ld_audio::SoundEvent::Thunder { .. }) && self.hud_mods.rumble {
+                self.rumble.pulse(0.55, 0.25, 0.35);
+            }
             self.audio.play(ev);
         }
-        self.audio.update(dt.as_secs_f32().min(0.1));
+        self.audio.update(dt_s);
+        for pulse in self.game.haptic_events.drain(..) {
+            if self.hud_mods.rumble {
+                match pulse {
+                    loredrop::game::HapticPulse::BlockBreak => self.rumble.pulse(0.08, 0.20, 0.06),
+                    loredrop::game::HapticPulse::MeleeHit => self.rumble.pulse(0.42, 0.28, 0.10),
+                    loredrop::game::HapticPulse::PlayerHurt => self.rumble.pulse(0.65, 0.50, 0.16),
+                    loredrop::game::HapticPulse::Thunder => self.rumble.pulse(0.55, 0.25, 0.35),
+                }
+            }
+        }
+        self.rumble.update(dt_s, self.hud_mods.rumble);
+        self.game.vein_miner_enabled = self.hud_mods.vein_miner;
 
         // --- Per-frame look & toggles ---
         let (dx, dy) = self.input.take_mouse_delta();
@@ -973,6 +1062,12 @@ impl XboxApp {
         if mm_act.apply_resource_packs {
             self.hot_reload_resource_packs();
         }
+        if let Some(pack_opt) = mm_act.select_shader_pack {
+            self.activate_iris_shader_pack(pack_opt);
+        }
+        if mm_act.reload_datapacks {
+            self.reload_datapacks();
+        }
         if mm_act.skin_changed
             && let Some((_, p)) = self.main_menu.skins.get(self.main_menu.selected_skin)
         {
@@ -1118,7 +1213,12 @@ impl XboxApp {
             } else {
                 self.settings.graphics.brightness as f32 / 100.0
             },
-            shader_preset: self.main_menu.shader_preset as u32,
+            iris: self.iris_config,
+            held_light: if self.hud_mods.dynamic_lights {
+                self.game.held_light_intensity()
+            } else {
+                0.0
+            },
         };
 
         self.entity_vertices.clear();
@@ -1352,14 +1452,17 @@ impl XboxApp {
                     let dir = self.saves_root.join("autotest_world_a");
                     self.reload_world(dir, Some(424242), Some(true));
                     self.game.inventory.selected = 1; // Iron Sword + Shield
-                    self.main_menu.shader_preset = 2; // BSL Shaders
+                    // Activate the first real downloaded Iris .zip shaderpack if present (never fake!)
+                    if let Some(first_zip) = self.main_menu.shaderpacks.first().cloned() {
+                        self.activate_iris_shader_pack(Some(first_zip));
+                    }
                     self.autotest_step = Some(10);
                     self.autotest_timer = 0.0;
                 }
             }
             10 => {
                 self.game.autopilot = true;
-                snap_once(self.autotest_timer, 1.8, &mut self.pending_screenshot, "shot_10_gameplay_bsl.png");
+                snap_once(self.autotest_timer, 1.8, &mut self.pending_screenshot, "shot_10_gameplay_iris.png");
                 if self.autotest_timer > 2.1 {
                     self.game.autopilot = false;
                     self.menu_active = true;

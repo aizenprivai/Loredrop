@@ -175,6 +175,7 @@ impl Game {
         let knockback = if self.player.sprinting && ctx.strength > 0.9 { 0.9 } else { 0.4 };
         let from = self.player.pos;
         if self.mobs.hurt(index, hit.damage * res.melee_mult, from, knockback) {
+            self.haptic_events.push(crate::game::HapticPulse::MeleeHit);
             if hit.sweep {
                 let center = self.mobs.list[index].pos;
                 for j in 0..self.mobs.list.len() {
@@ -285,8 +286,80 @@ impl Game {
     /// Removes the targeted block (Creative: no drops). Returns true if broken.
     pub fn break_target(&mut self) -> bool {
         let Some(hit) = self.target else { return false };
+        let id = self.world.map.block(hit.pos).unwrap_or(BlockId::AIR);
         self.remove_block(hit.pos, false);
+        self.haptic_events.push(crate::game::HapticPulse::BlockBreak);
+        if self.vein_miner_enabled && self.player.sneaking {
+            self.vein_mine_connected(hit.pos, id, false, None);
+        }
         true
+    }
+
+    /// Phase 15 #1: Vein Miner / Tree Capitator — when sneaking while breaking
+    /// an ore (`*_ore`) or tree trunk (`*_log`), flood-fills up to 24 connected
+    /// identical blocks cleanly.
+    pub fn vein_mine_connected(
+        &mut self,
+        origin: BlockPos,
+        target_id: BlockId,
+        drop_items: bool,
+        tool: Option<&ToolInfo>,
+    ) -> usize {
+        if target_id == BlockId::AIR {
+            return 0;
+        }
+        let name = self.world.registry.get(target_id).name.as_str();
+        let eligible = name.ends_with("_ore") || name.ends_with("_log");
+        if !eligible {
+            return 0;
+        }
+        let mut queue = std::collections::VecDeque::new();
+        let mut visited = std::collections::HashSet::new();
+        visited.insert(origin);
+        queue.push_back(origin);
+        let mut broken = 0usize;
+        const MAX_VEIN: usize = 24;
+
+        while let Some(cur) = queue.pop_front() {
+            if broken >= MAX_VEIN {
+                break;
+            }
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if dx == 0 && dy == 0 && dz == 0 {
+                            continue;
+                        }
+                        let np = BlockPos::new(cur.x + dx, cur.y + dy, cur.z + dz);
+                        if !visited.insert(np) {
+                            continue;
+                        }
+                        if self.world.map.block(np) == Some(target_id) {
+                            if drop_items {
+                                self.spawn_drops(np, target_id, tool);
+                            }
+                            self.remove_block(np, drop_items);
+                            broken += 1;
+                            if drop_items
+                                && let Some(t) = tool
+                                && let Some(stack) = self.inventory.held_mut()
+                            {
+                                stack.damage += 1;
+                                if stack.damage >= t.durability {
+                                    *self.inventory.held_mut() = None;
+                                    return broken;
+                                }
+                            }
+                            if broken >= MAX_VEIN {
+                                return broken;
+                            }
+                            queue.push_back(np);
+                        }
+                    }
+                }
+            }
+        }
+        broken
     }
 
     /// Removes a block; plants standing on it lose their support and pop
@@ -380,9 +453,10 @@ impl Game {
         }
         self.spawn_drops(hit.pos, id, tool.as_ref());
         self.remove_block(hit.pos, true);
+        self.haptic_events.push(crate::game::HapticPulse::BlockBreak);
         self.stats.exhaust(0.005);
         // Tools wear out: 1 durability per block (2 for swords), not for instant blocks.
-        if let Some(t) = tool
+        if let Some(t) = &tool
             && def.hardness > 0.0
             && let Some(stack) = self.inventory.held_mut()
         {
@@ -390,6 +464,9 @@ impl Game {
             if stack.damage >= t.durability {
                 *self.inventory.held_mut() = None; // the tool breaks
             }
+        }
+        if self.vein_miner_enabled && self.player.sneaking {
+            self.vein_mine_connected(hit.pos, id, true, tool.as_ref());
         }
     }
 

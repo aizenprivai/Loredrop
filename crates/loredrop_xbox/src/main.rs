@@ -6,14 +6,9 @@
 
 #![cfg_attr(target_env = "msvc", windows_subsystem = "windows")]
 
-mod console_ui;
-mod gamepad;
-mod main_menu;
-mod modrinth;
-mod player_model;
+pub use loredrop_xbox::{console_ui, gamepad, main_menu, modrinth, player_model, xbox_app};
 #[cfg(target_os = "windows")]
 mod uwp_window;
-mod xbox_app;
 
 use log::{LevelFilter, Metadata, Record};
 use std::fs::{File, OpenOptions};

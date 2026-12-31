@@ -105,10 +105,10 @@ pub struct MainMenuState {
     pub modrinth_status: String,
     pub modrinth_busy: bool,
     pub pack_gate_notice: bool,
-    /// Phase 14: Discovered Iris/OptiFine `.zip` shaderpacks in `LocalState\shaderpacks\`.
-    pub shaderpacks: Vec<String>,
-    /// Active GPU shader preset: 0=Vanilla, 1=Bliss, 2=BSL, 3=Makeup Ultra Fast, 4=Ebin.
-    pub shader_preset: usize,
+    /// Phase 14: Discovered real Iris/OptiFine `.zip` shaderpacks in `LocalState\shaderpacks\`.
+    pub shaderpacks: Vec<PathBuf>,
+    /// Currently loaded Iris `.zip` shaderpack (`None` = Vanilla Classic / Off).
+    pub active_shader_pack: Option<PathBuf>,
     pub shader_tab: PackTab,
     pub modrinth_shader_query: String,
     pub modrinth_shader_results: Vec<ModrinthPack>,
@@ -116,6 +116,9 @@ pub struct MainMenuState {
     pub modrinth_shader_busy: bool,
     /// Status string from `ld_render::iris::load_iris_zip` for the active Iris `.zip` pack.
     pub iris_status: String,
+    /// Phase 13: Discovered hot-reloadable data packs in `LocalState\datapacks\`.
+    pub datapacks: Vec<String>,
+    pub datapacks_status: String,
     pub skins: Vec<(String, PathBuf)>,
     pub selected_skin: usize,
     pub skin_preview_yaw: f32,
@@ -143,13 +146,15 @@ impl Default for MainMenuState {
             modrinth_busy: false,
             pack_gate_notice: false,
             shaderpacks: Vec::new(),
-            shader_preset: 2, // BSL active by default!
+            active_shader_pack: None,
             shader_tab: PackTab::Installed,
             modrinth_shader_query: String::new(),
             modrinth_shader_results: Vec::new(),
-            modrinth_shader_status: "Pick Bliss, BSL, Makeup or Ebin below, or search Modrinth Shaders!".into(),
+            modrinth_shader_status: "Search Modrinth to download real Iris .zip shaderpacks!".into(),
             modrinth_shader_busy: false,
-            iris_status: "2048x2048 Dynamic Sun Shadows + Iris GLSL->WGSL (naga) Ready".into(),
+            iris_status: "Off (Vanilla) — Download an Iris .zip shaderpack from Modrinth".into(),
+            datapacks: Vec::new(),
+            datapacks_status: "Drop custom TOML data packs in LocalState\\datapacks\\".into(),
             skins: Vec::new(),
             selected_skin: 0,
             skin_preview_yaw: 0.0,
@@ -168,6 +173,9 @@ pub struct MainMenuAction {
     pub modrinth_download: Option<(String, String)>,
     pub modrinth_shader_search: Option<String>,
     pub modrinth_shader_download: Option<(String, String)>,
+    /// `Some(None)` disables shaders (Vanilla); `Some(Some(path))` loads the real Iris `.zip`.
+    pub select_shader_pack: Option<Option<PathBuf>>,
+    pub reload_datapacks: bool,
     pub skin_changed: bool,
     pub perf_mode_changed: Option<PerfMode>,
     pub save_settings: bool,
@@ -503,7 +511,7 @@ pub fn draw_main_menu(
         MenuPage::Pause => draw_pause(ctx, st, mode, resonance, fps_now, slide_y, &mut act),
         MenuPage::Worlds => draw_worlds(ctx, st, dirt_tex, in_game_overlay, &mut act),
         MenuPage::CreateWorld => draw_create_world(ctx, st, dirt_tex, season_override, &mut act),
-        MenuPage::Mods => draw_mods(ctx, st, dirt_tex, in_game_overlay, hud_mods, fresh_animations),
+        MenuPage::Mods => draw_mods(ctx, st, dirt_tex, in_game_overlay, hud_mods, fresh_animations, &mut act),
         MenuPage::ResourcePacks => draw_resource_packs(ctx, st, dirt_tex, in_game_overlay, &mut act),
         MenuPage::Shaders => draw_shaders(ctx, st, dirt_tex, in_game_overlay, &mut act),
         MenuPage::Skin => draw_skin(ctx, st, dirt_tex, in_game_overlay, camera_view, skin_preview_tex, &mut act),
@@ -902,26 +910,29 @@ fn draw_mods(
     in_game: bool,
     hud_mods: &mut HudMods,
     fresh_animations: &mut bool,
+    act: &mut MainMenuAction,
 ) {
     let back_page = if in_game { MenuPage::Pause } else { MenuPage::Title };
     let (body, footer) = paint_mc_subscreen_chrome(
         ctx,
         dirt_tex,
         "Mods — Loredrop Client Modules",
-        Some("Toggle modular HUD & animation enhancements live"),
+        Some("Toggle modular HUD, Phase 15 gameplay mods & hot-reloadable data packs"),
     );
 
     egui::Area::new(egui::Id::unique("mc_mods_body"))
-        .fixed_pos(Pos2::new(body.center().x - 244.0, body.top() + 20.0))
+        .fixed_pos(Pos2::new(body.center().x - 244.0, body.top() + 12.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             let bw = 240.0;
-            let bh = 28.0;
-            let pairs: [(&str, &mut bool, &str, &mut bool); 4] = [
+            let bh = 26.0;
+            let pairs: [(&str, &mut bool, &str, &mut bool); 6] = [
                 ("Armor HUD", &mut hud_mods.armor_hud, "FPS & TPS Pill", &mut hud_mods.fps_pill),
                 ("Coords (XYZ)", &mut hud_mods.coords_pill, "Clock & Season", &mut hud_mods.clock_pill),
-                ("WAILA Target", &mut hud_mods.target_block_hud, "Fullbright", &mut hud_mods.fullbright),
-                ("OptiFine Zoom", &mut hud_mods.zoom, "Fresh Animations", fresh_animations),
+                ("WAILA Target", &mut hud_mods.target_block_hud, "Live Minimap", &mut hud_mods.minimap),
+                ("Dynamic Torch Light", &mut hud_mods.dynamic_lights, "Vein Miner (Sneak)", &mut hud_mods.vein_miner),
+                ("Controller Rumble", &mut hud_mods.rumble, "Fresh Animations", fresh_animations),
+                ("Fullbright", &mut hud_mods.fullbright, "OptiFine Zoom", &mut hud_mods.zoom),
             ];
             for (l1, f1, l2, f2) in pairs {
                 ui.horizontal(|ui| {
@@ -935,8 +946,22 @@ fn draw_mods(
                         *f2 = !*f2;
                     }
                 });
-                ui.add_space(6.0);
+                ui.add_space(5.0);
             }
+            // Phase 13: HUD Layout switcher + Hot-Reload Data Packs
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let layout_lbl = format!("HUD Layout: {}", hud_mods.layout.label());
+                if mc_button(ui, &layout_lbl, bw, bh).clicked() {
+                    hud_mods.layout = hud_mods.layout.next();
+                }
+                let dp_lbl = format!("Reload Data Packs ({})", st.datapacks.len());
+                if mc_button(ui, &dp_lbl, bw, bh).clicked() {
+                    act.reload_datapacks = true;
+                }
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new(&st.datapacks_status).size(11.5).color(Color32::from_gray(195)));
         });
 
     egui::Area::new(egui::Id::unique("mc_mods_footer"))
@@ -1184,16 +1209,19 @@ fn draw_resource_packs(ctx: &egui::Context, st: &mut MainMenuState, dirt_tex: Op
 }
 
 // ---------------------------------------------------------------------------
-// 5B. REAL SHADER PACKS SCREEN (Bliss, BSL, Makeup Ultra Fast, Ebin + Modrinth)
+// 5B. REAL IRIS SHADER PACKS SCREEN (Downloaded .zip Packs ONLY + Modrinth)
 // ---------------------------------------------------------------------------
 
-const BUILTIN_SHADERS: [(usize, &str, &str); 5] = [
-    (1, "Bliss Shaders", "Dreamy pastel sky, soft violet-blue shadows, airy mist & reflective water"),
-    (2, "BSL Shaders", "Iconic warm golden sunlight, teal shadows, crystal turquoise water & glow"),
-    (3, "Makeup - Ultra Fast", "Ultra-crisp vibrant daylight & turquoise water tuned for locked 120 FPS"),
-    (4, "Ebin Shaders", "Dramatic cinematic golden-hour sun shafts, deep moody contrast & ocean"),
-    (0, "Vanilla Classic", "Authentic classic Minecraft lighting & sky without post-processing"),
-];
+fn active_shader_label(st: &MainMenuState) -> String {
+    match &st.active_shader_pack {
+        None => "Off (Vanilla)".into(),
+        Some(p) => p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("shader.zip")
+            .to_string(),
+    }
+}
 
 fn draw_shaders(
     ctx: &egui::Context,
@@ -1203,16 +1231,12 @@ fn draw_shaders(
     act: &mut MainMenuAction,
 ) {
     let back_page = if in_game { MenuPage::Pause } else { MenuPage::Options };
-    let active_name = BUILTIN_SHADERS
-        .iter()
-        .find(|(id, _, _)| *id == st.shader_preset)
-        .map(|(_, n, _)| *n)
-        .unwrap_or("BSL Shaders");
+    let active_name = active_shader_label(st);
     let (body, footer) = paint_mc_subscreen_chrome(
         ctx,
         dirt_tex,
-        "Shader Packs (Iris GLSL->WGSL + 2048px Shadows)",
-        Some(&format!("Active: {active_name}  ·  {}", st.iris_status)),
+        "Iris Shader Packs",
+        Some(&format!("Active: {active_name}  ·  {}", st.iris_status.trim_start_matches("Off (Vanilla) · ").trim_start_matches("Off (Vanilla) — "))),
     );
 
     egui::Area::new(egui::Id::unique("mc_shaders_body"))
@@ -1224,8 +1248,12 @@ fn draw_shaders(
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if mc_button(
                     ui,
-                    if st.shader_tab == PackTab::Installed { "> Shader Packs <" } else { "Shader Packs" },
-                    200.0,
+                    if st.shader_tab == PackTab::Installed {
+                        "> Downloaded (.zip) <"
+                    } else {
+                        "Downloaded (.zip)"
+                    },
+                    210.0,
                     26.0,
                 )
                 .clicked()
@@ -1234,8 +1262,12 @@ fn draw_shaders(
                 }
                 if mc_button(
                     ui,
-                    if st.shader_tab == PackTab::Modrinth { "> Browse Modrinth Shaders <" } else { "Browse Modrinth Shaders" },
-                    230.0,
+                    if st.shader_tab == PackTab::Modrinth {
+                        "> Browse Modrinth Shaders <"
+                    } else {
+                        "Browse Modrinth Shaders"
+                    },
+                    240.0,
                     26.0,
                 )
                 .clicked()
@@ -1251,57 +1283,131 @@ fn draw_shaders(
 
             if st.shader_tab == PackTab::Installed {
                 egui::ScrollArea::vertical().id_salt("shaders_installed_list").max_height(list_h).show(ui, |ui| {
-                    for (id, name, desc) in BUILTIN_SHADERS {
-                        let active = st.shader_preset == id;
-                        egui::Frame::new()
-                            .fill(if active { Color32::from_rgba_unmultiplied(28, 36, 56, 210) } else { Color32::from_rgba_unmultiplied(0, 0, 0, 145) })
-                            .stroke(Stroke::new(if active { 2.0 } else { 1.0 }, if active { Color32::from_rgb(255, 255, 160) } else { Color32::from_gray(75) }))
-                            .inner_margin(8.0)
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.vertical(|ui| {
-                                        let title = if active { format!("{name}  [ACTIVE]") } else { name.to_string() };
-                                        ui.label(RichText::new(title).size(15.0).strong().color(if active { Color32::from_rgb(255, 255, 160) } else { Color32::WHITE }));
-                                        ui.label(RichText::new(desc).size(12.0).color(Color32::from_gray(190)));
-                                    });
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if mc_button(ui, if active { "Enabled" } else { "Apply" }, 92.0, 28.0).clicked() {
-                                            st.shader_preset = id;
-                                        }
-                                    });
+                    // Row 0: Off (Vanilla) — always available, zero fake preinstalled presets!
+                    let is_off = st.active_shader_pack.is_none();
+                    egui::Frame::new()
+                        .fill(if is_off {
+                            Color32::from_rgba_unmultiplied(28, 36, 56, 210)
+                        } else {
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 145)
+                        })
+                        .stroke(Stroke::new(
+                            if is_off { 2.0 } else { 1.0 },
+                            if is_off { Color32::from_rgb(255, 255, 160) } else { Color32::from_gray(75) },
+                        ))
+                        .inner_margin(8.0)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    let title = if is_off {
+                                        "Shaders: OFF (Vanilla Classic)  [ACTIVE]"
+                                    } else {
+                                        "Shaders: OFF (Vanilla Classic)"
+                                    };
+                                    ui.label(
+                                        RichText::new(title).size(14.5).strong().color(if is_off {
+                                            Color32::from_rgb(255, 255, 160)
+                                        } else {
+                                            Color32::WHITE
+                                        }),
+                                    );
+                                    ui.label(
+                                        RichText::new("Disable Iris shaders and render pure Vanilla Minecraft lighting")
+                                            .size(11.5)
+                                            .color(Color32::from_gray(185)),
+                                    );
+                                });
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if mc_button(ui, if is_off { "Enabled" } else { "Disable" }, 92.0, 26.0).clicked()
+                                        && !is_off
+                                    {
+                                        act.select_shader_pack = Some(None);
+                                    }
                                 });
                             });
+                        });
+                    ui.add_space(6.0);
+
+                    if st.shaderpacks.is_empty() {
+                        egui::Frame::new()
+                            .fill(Color32::from_rgba_unmultiplied(0, 0, 0, 145))
+                            .stroke(Stroke::new(1.0, Color32::from_gray(80)))
+                            .inner_margin(12.0)
+                            .show(ui, |ui| {
+                                ui.set_min_width(640.0);
+                                ui.label(
+                                    RichText::new("No downloaded Iris .zip shaderpacks in LocalState\\shaderpacks\\ yet.")
+                                        .size(13.5)
+                                        .strong()
+                                        .color(Color32::from_rgb(255, 235, 140)),
+                                );
+                                ui.add_space(6.0);
+                                if mc_button(ui, "Open Modrinth Shaders Browser...", 260.0, 28.0).clicked() {
+                                    st.shader_tab = PackTab::Modrinth;
+                                    if st.modrinth_shader_results.is_empty() && !st.modrinth_shader_busy {
+                                        act.modrinth_shader_search = Some(st.modrinth_shader_query.clone());
+                                    }
+                                }
+                            });
+                    } else {
+                        ui.label(
+                            RichText::new(format!(
+                                "Downloaded Iris .zip Shaderpacks ({} in LocalState\\shaderpacks\\)",
+                                st.shaderpacks.len()
+                            ))
+                            .strong()
+                            .color(Color32::from_rgb(175, 225, 175)),
+                        );
                         ui.add_space(4.0);
-                    }
-                    if !st.shaderpacks.is_empty() {
-                        ui.add_space(6.0);
-                        ui.label(RichText::new("Downloaded Iris .zip Shaderpacks (LocalState\\shaderpacks\\)").strong().color(Color32::from_rgb(175, 225, 175)));
-                        for sp in &st.shaderpacks {
-                            let lower = sp.to_ascii_lowercase();
-                            let mapped = if lower.contains("bliss") {
-                                1
-                            } else if lower.contains("makeup") {
-                                3
-                            } else if lower.contains("ebin") {
-                                4
-                            } else {
-                                2
-                            };
+                        for path in &st.shaderpacks {
+                            let active = st.active_shader_pack.as_ref() == Some(path);
+                            let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("shader.zip");
+                            let kb = std::fs::metadata(path).map(|m| (m.len() / 1024).max(1)).unwrap_or(1);
                             egui::Frame::new()
-                                .fill(Color32::from_rgba_unmultiplied(0, 0, 0, 145))
-                                .stroke(Stroke::new(1.0, Color32::from_gray(80)))
-                                .inner_margin(6.0)
+                                .fill(if active {
+                                    Color32::from_rgba_unmultiplied(28, 36, 56, 210)
+                                } else {
+                                    Color32::from_rgba_unmultiplied(0, 0, 0, 145)
+                                })
+                                .stroke(Stroke::new(
+                                    if active { 2.0 } else { 1.0 },
+                                    if active { Color32::from_rgb(255, 255, 160) } else { Color32::from_gray(80) },
+                                ))
+                                .inner_margin(8.0)
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        ui.label(RichText::new(format!("{sp}.zip")).strong().color(Color32::WHITE));
+                                        ui.vertical(|ui| {
+                                            let title = if active {
+                                                format!("{fname}  [ACTIVE]")
+                                            } else {
+                                                fname.to_string()
+                                            };
+                                            ui.label(
+                                                RichText::new(title).size(14.5).strong().color(if active {
+                                                    Color32::from_rgb(255, 255, 160)
+                                                } else {
+                                                    Color32::WHITE
+                                                }),
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "Iris .zip archive ({kb} KB) · Real shaders.properties + GLSL->WGSL + 2048px Shadows"
+                                                ))
+                                                .size(11.5)
+                                                .color(Color32::from_gray(180)),
+                                            );
+                                        });
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if mc_button(ui, "Activate", 90.0, 26.0).clicked() {
-                                                st.shader_preset = mapped;
+                                            if mc_button(ui, if active { "Enabled" } else { "Apply" }, 92.0, 26.0)
+                                                .clicked()
+                                                && !active
+                                            {
+                                                act.select_shader_pack = Some(Some(path.clone()));
                                             }
                                         });
                                     });
                                 });
-                            ui.add_space(3.0);
+                            ui.add_space(4.0);
                         }
                     }
                 });
@@ -1311,7 +1417,7 @@ fn draw_shaders(
                     if mc_button(ui, "Search", 70.0, 26.0).clicked() && !st.modrinth_shader_busy {
                         act.modrinth_shader_search = Some(st.modrinth_shader_query.clone());
                     }
-                    for quick in ["Bliss", "BSL", "Makeup", "Ebin", "Complementary"] {
+                    for quick in ["Complementary", "Makeup", "BSL", "Bliss", "Solas"] {
                         let w = if quick.len() > 8 { 112.0 } else { 62.0 };
                         if mc_button(ui, quick, w, 26.0).clicked() && !st.modrinth_shader_busy {
                             st.modrinth_shader_query = quick.into();
@@ -1674,10 +1780,10 @@ fn draw_options(
             });
             ui.add_space(6.0);
 
-            // Row 3: Shaders... | Lore Codex...
+            // Row 3: Shader Packs... | Lore Codex...
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if mc_button(ui, "Shaders (Bliss/BSL/Ebin)...", bw, bh).clicked() {
+                if mc_button(ui, "Shader Packs...", bw, bh).clicked() {
                     st.page = MenuPage::Shaders;
                 }
                 if mc_button(ui, "Lore Codex...", bw, bh).clicked() {
@@ -1776,12 +1882,18 @@ fn draw_video_settings(
 
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let sname = BUILTIN_SHADERS
-                    .iter()
-                    .find(|(id, _, _)| *id == st.shader_preset)
-                    .map(|(_, n, _)| *n)
-                    .unwrap_or("BSL Shaders");
-                if mc_button(ui, &format!("Shaders: {sname}"), bw, bh).clicked() {
+                let short_shader: String = match &st.active_shader_pack {
+                    None => "Off".into(),
+                    Some(p) => p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Iris .zip")
+                        .chars()
+                        .take(15)
+                        .collect(),
+                };
+                if mc_button(ui, &format!("Shaders: {short_shader}"), bw, bh).clicked() {
+                    st.shader_tab = PackTab::Installed;
                     st.page = MenuPage::Shaders;
                 }
                 if mc_button(ui, &format!("Iris Packs ({}) — Browse...", st.shaderpacks.len()), bw, bh).clicked() {

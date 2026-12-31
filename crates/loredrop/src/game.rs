@@ -34,6 +34,15 @@ pub struct GameIds {
     pub cactus: Option<ld_world::BlockId>,
 }
 
+/// Phase 15 #15: Tactile controller vibration pulses queued by gameplay events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HapticPulse {
+    BlockBreak,
+    MeleeHit,
+    PlayerHurt,
+    Thunder,
+}
+
 pub struct Game {
     pub world: World,
     /// The world clock (day/night cycle).
@@ -114,6 +123,10 @@ pub struct Game {
     waterfall_checked: std::collections::HashSet<ld_core::coords::ChunkPos>,
     /// Optional smooth 360° analog stick `(forward, strafe)` input from Xbox controller.
     pub analog_move: Option<(f64, f64)>,
+    /// Phase 15 #1: Toggleable Vein Miner / Tree Capitator (when sneaking).
+    pub vein_miner_enabled: bool,
+    /// Phase 15 #15: Haptic rumble events drained each frame by Xbox controller driver.
+    pub haptic_events: Vec<HapticPulse>,
 }
 
 /// Ancient progression blessings awakened by discovering lore steles.
@@ -250,6 +263,8 @@ impl Game {
             pending_saved_blocks: Vec::new(),
             waterfall_checked: std::collections::HashSet::new(),
             analog_move: None,
+            vein_miner_enabled: true,
+            haptic_events: Vec::new(),
         }
     }
 
@@ -574,6 +589,22 @@ impl Game {
         ))
     }
 
+    /// Phase 15 #2: Returns normalized dynamic light intensity (`0.0..=1.0`)
+    /// when holding a light-emitting block/item (torch, lava, lit furnace) in
+    /// either main hand or off-hand.
+    pub fn held_light_intensity(&self) -> f32 {
+        let mut best = 0u8;
+        for stack in [self.inventory.held(), self.inventory.offhand].into_iter().flatten() {
+            let def = self.items.get(stack.item);
+            if let ld_game::ItemKind::Block(b) = def.kind {
+                best = best.max(self.world.registry.get(b).light);
+            } else if def.name.contains("torch") || def.name.contains("lava") || def.name.contains("lantern") {
+                best = best.max(14);
+            }
+        }
+        (best as f32 / 15.0).clamp(0.0, 1.0)
+    }
+
     /// Hurts the player (Survival only), reducing by armour where it applies.
     pub fn hurt(&mut self, amount: f32, source: ld_game::stats::DamageSource) {
         if self.mode != GameMode::Survival {
@@ -582,6 +613,7 @@ impl Game {
         let reduced = if source.armor_applies() { self.armor_reduce(amount) } else { amount };
         self.stats.damage(reduced, source);
         self.sound_events.push(ld_audio::SoundEvent::Hurt);
+        self.haptic_events.push(HapticPulse::PlayerHurt);
     }
 
     /// Worn armour pieces' stats.

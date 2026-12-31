@@ -606,7 +606,8 @@ impl App {
             }),
             daylight: sky.daylight,
             brightness: self.settings.graphics.brightness as f32 / 100.0,
-            shader_preset: 2, // BSL default
+            iris: ld_render::iris::IrisRenderConfig::off(),
+            held_light: self.game.held_light_intensity(),
         };
         // Dropped items and the cracks on the block being mined.
         self.entity_vertices.clear();

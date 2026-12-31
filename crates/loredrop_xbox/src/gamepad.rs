@@ -291,6 +291,71 @@ pub fn poll_primary_gamepad() -> GamepadSnapshot {
     GamepadSnapshot::default()
 }
 
+/// Phase 15 #15: Tactile Xbox Controller Rumble driver using WinRT `Gamepad::SetVibration`.
+#[derive(Debug, Default)]
+pub struct RumbleDriver {
+    left_motor: f64,
+    right_motor: f64,
+    remaining_secs: f32,
+    active: bool,
+}
+
+impl RumbleDriver {
+    pub fn pulse(&mut self, left: f64, right: f64, duration_secs: f32) {
+        self.left_motor = self.left_motor.max(left.clamp(0.0, 1.0));
+        self.right_motor = self.right_motor.max(right.clamp(0.0, 1.0));
+        self.remaining_secs = self.remaining_secs.max(duration_secs.max(0.0));
+        self.active = true;
+        set_primary_vibration(self.left_motor, self.right_motor);
+    }
+
+    pub fn update(&mut self, dt_secs: f32, enabled: bool) {
+        if !enabled {
+            if self.active {
+                self.stop();
+            }
+            return;
+        }
+        if !self.active {
+            return;
+        }
+        self.remaining_secs -= dt_secs;
+        if self.remaining_secs <= 0.0 {
+            self.stop();
+        }
+    }
+
+    pub fn stop(&mut self) {
+        self.left_motor = 0.0;
+        self.right_motor = 0.0;
+        self.remaining_secs = 0.0;
+        self.active = false;
+        set_primary_vibration(0.0, 0.0);
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn set_primary_vibration(left_motor: f64, right_motor: f64) {
+    use windows::Gaming::Input::{Gamepad, GamepadVibration};
+
+    let Ok(pads) = Gamepad::Gamepads() else { return };
+    let Ok(count) = pads.Size() else { return };
+    if count == 0 {
+        return;
+    }
+    let Ok(pad) = pads.GetAt(0) else { return };
+    let vib = GamepadVibration {
+        LeftMotor: left_motor.clamp(0.0, 1.0),
+        RightMotor: right_motor.clamp(0.0, 1.0),
+        LeftTrigger: 0.0,
+        RightTrigger: 0.0,
+    };
+    let _ = pad.SetVibration(vib);
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_primary_vibration(_left_motor: f64, _right_motor: f64) {}
+
 #[cfg(test)]
 mod tests {
     use super::*;

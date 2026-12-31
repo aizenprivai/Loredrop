@@ -42,3 +42,7 @@ windows = { version = "0.62", features = [
     "Web_Http",
 ] }
 windows-core = "0.62"
+
+[dev-dependencies]
+winit = { workspace = true }
+zip = { workspace = true }

@@ -21,6 +21,12 @@ pub struct IrisProperties {
     pub sun_path_rotation: f32,
     pub ao_level: f32,
     pub clouds: String,
+    pub exposure: f32,
+    pub saturation: f32,
+    pub fog_density: f32,
+    pub water_reflection: f32,
+    pub warm_sun: f32,
+    pub shadow_softness: f32,
     pub raw_entries: HashMap<String, String>,
 }
 
@@ -28,12 +34,60 @@ impl Default for IrisProperties {
     fn default() -> Self {
         Self {
             shadow_resolution: 2048,
-            shadow_distance: 112.0,
-            sun_path_rotation: -28.0,
+            shadow_distance: 96.0,
+            sun_path_rotation: -32.0,
             ao_level: 1.0,
             clouds: "fancy".into(),
+            exposure: 1.18,
+            saturation: 1.12,
+            fog_density: 1.0,
+            water_reflection: 0.62,
+            warm_sun: 0.65,
+            shadow_softness: 1.4,
             raw_entries: HashMap::new(),
         }
+    }
+}
+
+/// GPU-ready shader configuration derived directly from a loaded Iris `.zip` pack
+/// (or disabled for pure Vanilla Minecraft rendering).
+#[derive(Debug, Clone, Copy)]
+pub struct IrisRenderConfig {
+    pub enabled: bool,
+    pub shadow_distance: f32,
+    pub sun_path_rotation_deg: f32,
+    pub ao_strength: f32,
+    pub shadow_softness: f32,
+    pub exposure: f32,
+    pub saturation: f32,
+    pub fog_density: f32,
+    pub water_reflection: f32,
+    pub warm_sun: f32,
+    pub clouds_enabled: bool,
+}
+
+impl IrisRenderConfig {
+    /// Vanilla Classic rendering (no Iris shaderpack active).
+    pub const fn off() -> Self {
+        Self {
+            enabled: false,
+            shadow_distance: 84.0,
+            sun_path_rotation_deg: 0.0,
+            ao_strength: 1.0,
+            shadow_softness: 1.0,
+            exposure: 1.0,
+            saturation: 1.0,
+            fog_density: 1.0,
+            water_reflection: 0.0,
+            warm_sun: 0.0,
+            clouds_enabled: true,
+        }
+    }
+}
+
+impl Default for IrisRenderConfig {
+    fn default() -> Self {
+        Self::off()
     }
 }
 
@@ -49,6 +103,41 @@ pub struct IrisShaderPack {
     pub final_wgsl: Option<String>,
     /// Diagnostic status message shown in the Iris Shaders UI.
     pub status: String,
+}
+
+impl IrisShaderPack {
+    /// Converts the parsed `.zip` properties & GLSL cues into live GPU parameters.
+    pub fn to_render_config(&self) -> IrisRenderConfig {
+        let p = &self.properties;
+        IrisRenderConfig {
+            enabled: true,
+            shadow_distance: p.shadow_distance.clamp(48.0, 144.0),
+            sun_path_rotation_deg: p.sun_path_rotation.clamp(-75.0, 75.0),
+            ao_strength: p.ao_level.clamp(0.2, 1.0),
+            shadow_softness: p.shadow_softness.clamp(0.8, 2.2),
+            exposure: p.exposure.clamp(0.85, 1.45),
+            saturation: p.saturation.clamp(0.80, 1.40),
+            fog_density: p.fog_density.clamp(0.4, 1.8),
+            water_reflection: p.water_reflection.clamp(0.25, 0.80),
+            warm_sun: p.warm_sun.clamp(0.2, 1.0),
+            clouds_enabled: !p.clouds.eq_ignore_ascii_case("off"),
+        }
+    }
+}
+
+/// Discovers real downloaded Iris/OptiFine `.zip` shaderpacks in `dir`.
+pub fn discover_iris_zips(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_file() && p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+                out.push(p);
+            }
+        }
+    }
+    out.sort();
+    out
 }
 
 /// Loads an Iris/OptiFine `.zip` shaderpack from disk, resolves `#include`s,
@@ -178,6 +267,7 @@ fn scan_const_hints(src: &str, props: &mut IrisProperties) {
             && (256..=4096).contains(&v)
         {
             props.shadow_resolution = v;
+            props.shadow_softness = if v >= 2048 { 1.35 } else { 1.65 };
         } else if let Some(rest) = t.strip_prefix("const float shadowDistance")
             && let Some((_, rhs)) = rest.split_once('=')
             && let Ok(v) = rhs.trim().trim_end_matches(';').trim().parse::<f32>()
@@ -189,6 +279,24 @@ fn scan_const_hints(src: &str, props: &mut IrisProperties) {
             && let Ok(v) = rhs.trim().trim_end_matches(';').trim().parse::<f32>()
         {
             props.sun_path_rotation = v.clamp(-90.0, 90.0);
+        } else if let Some(rest) = t.strip_prefix("#define") {
+            let mut parts = rest.split_whitespace();
+            if let (Some(key), Some(val)) = (parts.next(), parts.next())
+                && let Ok(num) = val.trim_end_matches('f').parse::<f32>()
+            {
+                let ku = key.to_ascii_uppercase();
+                if (ku.contains("SATURATION") || ku.contains("VIBRANCE")) && (0.5..=2.0).contains(&num) {
+                    props.saturation = num;
+                } else if (ku == "EXPOSURE" || ku == "FINAL_EXPOSURE") && (0.5..=2.5).contains(&num) {
+                    props.exposure = num;
+                } else if ku.contains("FOG_DENSITY") && (0.2..=2.5).contains(&num) {
+                    props.fog_density = num;
+                } else if (ku.contains("WATER_REFLECT") || ku.contains("REFLECTION_STRENGTH"))
+                    && (0.1..=1.0).contains(&num)
+                {
+                    props.water_reflection = num;
+                }
+            }
         }
     }
 }
@@ -252,11 +360,24 @@ pub fn transpile_iris_final_glsl_to_wgsl(raw_glsl: &str) -> Result<String, Strin
          layout(set = 0, binding = 2) uniform texture2D depthtex0_tex;\n\
          layout(set = 0, binding = 3) uniform IrisUniforms {\n\
              vec4 params0; // x=viewWidth, y=viewHeight, z=frameTimeCounter, w=daylight\n\
-             vec4 sunDir;\n\
+             vec4 sunDir;  // xyz=sunPosition, w=rainStrength\n\
+             vec4 skyCol;  // rgb=skyColor, w=wetness\n\
+             vec4 fogCol;  // rgb=fogColor, w=near\n\
+             vec4 camMisc; // x=far, y=aspectRatio, z=worldTime, w=isEyeInWater\n\
          } iris_u;\n\
          #define viewWidth (iris_u.params0.x)\n\
          #define viewHeight (iris_u.params0.y)\n\
          #define frameTimeCounter (iris_u.params0.z)\n\
+         #define sunPosition (iris_u.sunDir.xyz)\n\
+         #define rainStrength (iris_u.sunDir.w)\n\
+         #define skyColor (iris_u.skyCol.rgb)\n\
+         #define wetness (iris_u.skyCol.w)\n\
+         #define fogColor (iris_u.fogCol.rgb)\n\
+         #define near (iris_u.fogCol.w)\n\
+         #define far (iris_u.camMisc.x)\n\
+         #define aspectRatio (iris_u.camMisc.y)\n\
+         #define worldTime (int(iris_u.camMisc.z))\n\
+         #define isEyeInWater (int(iris_u.camMisc.w))\n\
          #define gl_FragColor loredrop_frag_color\n\
          vec4 texture2D_compat(vec2 uv) { return texture(sampler2D(colortex0_tex, colortex0_samp), uv); }\n",
     );
@@ -264,21 +385,33 @@ pub fn transpile_iris_final_glsl_to_wgsl(raw_glsl: &str) -> Result<String, Strin
     for line in raw_glsl.lines() {
         let t = line.trim();
         if t.starts_with("#version")
-            || t.starts_with("uniform sampler2D colortex0")
+            || t.starts_with("uniform sampler2D colortex")
             || t.starts_with("uniform sampler2D gcolor")
-            || t.starts_with("uniform sampler2D depthtex0")
+            || t.starts_with("uniform sampler2D depthtex")
             || t.starts_with("varying vec2 texcoord")
             || t.starts_with("in vec2 texcoord")
             || t.starts_with("uniform float viewWidth")
             || t.starts_with("uniform float viewHeight")
             || t.starts_with("uniform float frameTimeCounter")
+            || t.starts_with("uniform float rainStrength")
+            || t.starts_with("uniform float wetness")
+            || t.starts_with("uniform float aspectRatio")
+            || t.starts_with("uniform float near")
+            || t.starts_with("uniform float far")
+            || t.starts_with("uniform vec3 skyColor")
+            || t.starts_with("uniform vec3 fogColor")
+            || t.starts_with("uniform vec3 sunPosition")
+            || t.starts_with("uniform int worldTime")
+            || t.starts_with("uniform int isEyeInWater")
         {
             continue;
         }
         let rewritten = line
             .replace("texture2D(colortex0,", "texture(sampler2D(colortex0_tex, colortex0_samp),")
+            .replace("texture2D(colortex1,", "texture(sampler2D(colortex0_tex, colortex0_samp),")
             .replace("texture2D(gcolor,", "texture(sampler2D(colortex0_tex, colortex0_samp),")
             .replace("texture(colortex0,", "texture(sampler2D(colortex0_tex, colortex0_samp),")
+            .replace("texture(colortex1,", "texture(sampler2D(colortex0_tex, colortex0_samp),")
             .replace("texture2D(depthtex0,", "texture(sampler2D(depthtex0_tex, colortex0_samp),")
             .replace("texture(depthtex0,", "texture(sampler2D(depthtex0_tex, colortex0_samp),");
         body.push_str(&rewritten);

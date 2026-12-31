@@ -12,6 +12,8 @@ struct Camera {
     sun: vec4<f32>,
     misc: vec4<f32>,
     light_view_proj: mat4x4<f32>,
+    iris_params: vec4<f32>,
+    iris_params2: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> cam: Camera;
 

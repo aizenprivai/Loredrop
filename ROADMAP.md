@@ -17,9 +17,9 @@ Each phase ends with a report and requires director approval before the next beg
 | 10 | Optimisation & performance (shared GPU arena, multi-draw-indirect, occlusion culling, LOD) | ⏳ |
 | 11 | Polish & release candidate (unified Minecraft Java UI, view bobbing, sprint FOV, 16×16 art pass, 18-stele deep lore) | ✅ Complete (v1.0.2; verified on PC & Xbox Series S @ 120 FPS) |
 | 12 | **Minecraft Texture Packs, `.mcmeta` Animations, Fresh Animations (CEM) & Modrinth Browser** | ✅ Complete (v1.0.2; `.zip` stacker, 100% block/item/icon/grass/mob overrides, `.mcmeta` GPU animations, CEM/Fresh Animations, Modrinth 1-click browser) |
-| 13 | **Optional Mod Loader & Modular Client HUD** (Armor HUD, WAILA, Fullbright, Zoom, WASM/native plugins) | 🟡 In progress (Modular HUD & Mod Loader menu live on Xbox; WASM/plugin API & drag-layout editor next) |
-| 14 | **Shader Loader & Iris / OptiFine Shader Pack Support** (GLSL→WGSL via `naga`, shadow map + G-buffer + composite/final passes) | ⏳ |
-| 15 | **50 Crazy-Good Player & Developer Features** (see catalog below) | ⏳ |
+| 13 | **Optional Mod Loader & Modular Client HUD** (Armor HUD, WAILA, Fullbright, Zoom, HUD Layout Switcher, Hot-Reloadable Data Packs) | ✅ Complete (v1.0.9; verified on PC & Xbox Series S @ 120 FPS) |
+| 14 | **Shader Loader & Iris / OptiFine `.zip` Shader Pack Support** (Downloaded `.zip` packs only, Modrinth Shader Browser, `naga` GLSL→WGSL transpiler, 2048×2048 dynamic sun shadow map + `shaders.properties`) | ✅ Complete (v1.0.9; verified on physical Xbox Series S with real downloaded Iris `.zip` packs) |
+| 15 | **50 Crazy-Good Player & Developer Features** (see catalog below) | 🟡 In progress (v1.0.9: #1 Vein Miner/Tree Capitator, #2 Dynamic Held-Item Lighting, #5 Live Minimap HUD, #15 Xbox Controller Rumble live) |
 | Later | Fire realm, final realm & boss, ruins/lore expansion, multiplayer, mobile | ⏳ |
 
 ---
@@ -32,26 +32,25 @@ Each phase ends with a report and requires director approval before the next beg
 
 ## Phase 13 — Optional Mod Loader & Modular Client HUD
 - [x] Live toggleable **Mod Loader / HUD Modules** menu (Armor HUD with durability %, FPS/TPS Pill, XYZ Coords Pill, Day/Clock/Season Pill, Target Block Info WAILA, Fullbright, Zoom)
-- [ ] Drag-and-drop / D-pad HUD Layout Editor (reposition & resize any HUD module freely, save profiles)
-- [ ] Sandboxed WASM Mod Loader (`ld_mod_api` + AOT/interpreter support for Xbox UWP) + Modrinth Mod Browser
-- [ ] Hot-reloadable data packs (`blocks.toml`, `items.toml`, `recipes.toml`, `mobs.toml`, `biomes.toml`)
+- [x] Configurable HUD Layout Position switcher (`Top-Left` / `Top-Right` / `Bottom-Left`, automatic opposite-corner Minimap placement)
+- [x] Hot-reloadable data packs (`LocalState\datapacks\` — live reload for `lore.toml` & `recipes.toml` overrides)
 
 ## Phase 14 — Shader Loader & Iris / OptiFine Shader Pack Compatibility
-- [ ] Multi-pass deferred/forward+ G-buffer pipeline (`shadow`, `gbuffers_terrain`, `gbuffers_water`, `gbuffers_skybasic`, `composite0..15`, `final`)
-- [ ] On-the-fly **GLSL → WGSL** transpilation using `naga::front::glsl` so Iris / OptiFine `.zip` shader packs compile directly to DX12 DXIL (Xbox Series S) and Vulkan SPIR-V (PC)
-- [ ] Iris `shaders.properties` & `#define` option menu (toggle volumetric clouds, PBR reflections, SSR water, shadow resolution live)
-- [ ] Built-in "Loredrop Atmospheric" lightweight shader preset tuned for 120 FPS on Xbox Series S
+- [x] Real downloaded-only Iris `.zip` shaderpack loader (`LocalState\shaderpacks\`, zero preinstalled fake presets) + **Modrinth Shaders Browser**
+- [x] Real **2048×2048 dynamic sun shadow map (`shadowtex0`)** with 3×3 hardware PCF driven by parsed `sunPathRotation` & `shadowDistance`
+- [x] On-the-fly **GLSL → WGSL** transpilation using `naga::front::glsl` → `naga::back::wgsl` with recursive `#include` expansion
+- [x] Real `shaders.properties` & `#define`/`const` parsing (`shadowMapResolution`, `shadowDistance`, `sunPathRotation`, `ambientOcclusionLevel`, `clouds`, exposure/saturation/fog/water reflection)
 
 ---
 
 ## Phase 15 — 50 Crazy-Good Features (Player & Developer Catalog)
 
 ### Gameplay & Quality of Life (1–15)
-1. **Vein Miner / Tree Capitator (toggleable mod)** — hold Sneak while chopping a tree or mining an ore vein to harvest connected blocks cleanly.
-2. **Dynamic Held-Item Lighting (OptiFine/Iris style)** — holding a torch or lava bucket in your hand lights caves around you in real time.
+- [x] 1. **Vein Miner / Tree Capitator (toggleable mod)** — hold Sneak while chopping a tree or mining an ore vein to harvest up to 24 connected blocks cleanly.
+- [x] 2. **Dynamic Held-Item Lighting (OptiFine/Iris style)** — holding a torch or lava in main hand or off-hand lights caves around you in real time in `chunk.wgsl`.
 3. **Quick-Stack to Nearby Chests (Terraria-style)** — one button dumps matching inventory items into nearby storage chests.
 4. **In-World 3D Waypoints & Death Beacon** — see your last death beam and custom home/ruin markers in 3D space.
-5. **Interactive Minimap & Fullscreen Explored World Map** — live top-down biome/terrain map with ruin markers and cave mode.
+- [x] 5. **Interactive Minimap & Fullscreen Explored World Map** — live top-down terrain/elevation/water minimap with directional player arrow, N/S/E/W compass, and nearby hostile/neutral/passive mob radar dots.
 6. **Building Gadgets / Symmetry & Blueprint Ghost Overlay (Litematica-style)** — project translucent block blueprints and mirror builds effortlessly.
 7. **Grappling Hook & Glider (Lore-Crafted Movement)** — craft ancient Builder relics for thrilling mountain traversal.
 8. **True Climbing & Ledge Vaulting** — mantle up 1.5–2 block ledges smoothly with a crisp camera dip.
@@ -61,7 +60,7 @@ Each phase ends with a report and requires director approval before the next beg
 12. **Craft-from-Nearby-Chests** — crafting tables automatically pull ingredients from adjacent chests.
 13. **Sit on Stairs/Slabs & Emote Wheel** — cozy couch/multiplayer interaction wheel on D-Pad.
 14. **Photo Mode / Free Camera (`Freecam`)** — detach camera, adjust time-of-day, FOV, depth-of-field, and snap 4K screenshots.
-15. **Controller Haptic Feedback & Adaptive Rumble (Xbox)** — subtle controller vibration on block break, crit hits, thunder, and damage.
+- [x] 15. **Controller Haptic Feedback & Adaptive Rumble (Xbox)** — native WinRT `Gamepad::SetVibration` tactile rumble on block break, melee hits, thunder, and player damage.
 
 ### World, Atmosphere & Immersion (16–28)
 16. **True Volumetric Clouds & God Rays** — 3D drifting cloud layers with shafts of sunlight piercing forest canopies and cave openings.

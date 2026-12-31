@@ -66,9 +66,10 @@ pub struct FrameParams {
     pub daylight: f32,
     /// The player's brightness setting, 0 (moody) to 1 (bright).
     pub brightness: f32,
-    /// Active GPU shader profile:
-    /// 0 = Vanilla Classic, 1 = Bliss, 2 = BSL, 3 = Makeup - Ultra Fast, 4 = Ebin.
-    pub shader_preset: u32,
+    /// Active Iris `.zip` shaderpack GPU parameters (`IrisRenderConfig::off()` = Vanilla).
+    pub iris: iris::IrisRenderConfig,
+    /// Dynamic held-item light intensity (`0.0..=1.0`, e.g. holding a torch or lava).
+    pub held_light: f32,
 }
 
 /// What the sky looks like this frame (from `ld_game::time::SkyState`).
@@ -122,6 +123,10 @@ struct CameraUniform {
     sun: [f32; 4],
     misc: [f32; 4],
     light_view_proj: [[f32; 4]; 4],
+    /// Iris `.zip` parameters: [exposure, saturation, water_reflection, warm_sun]
+    iris_params: [f32; 4],
+    /// Iris `.zip` parameters 2: [ao_strength, shadow_softness, fog_density, clouds_enabled]
+    iris_params2: [f32; 4],
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -492,12 +497,17 @@ impl Renderer {
         };
         let lin = |c: [f32; 3]| [c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2), 1.0];
         let mut g_tint = lin(frame.grass_tint);
-        g_tint[3] = frame.shader_preset as f32;
-        // Build sun orthographic light_view_proj matrix for real 2048x2048 dynamic cast shadows!
+        g_tint[3] = if frame.iris.enabled { 1.0 } else { 0.0 };
+        let mut f_tint = lin(frame.foliage_tint);
+        f_tint[3] = frame.held_light.clamp(0.0, 1.0);
+        // Build sun orthographic light_view_proj using the loaded Iris .zip's sunPathRotation & shadowDistance!
         let raw_sun = frame.sky.map_or(glam::Vec3::new(0.4, 0.85, 0.35), |s| glam::Vec3::from(s.sun_dir));
-        let sun_dir = if raw_sun.y > 0.08 { raw_sun.normalize() } else { (-raw_sun).normalize() };
+        let base_sun = if raw_sun.y > 0.08 { raw_sun.normalize() } else { (-raw_sun).normalize() };
+        let rot = glam::Mat3::from_rotation_x(frame.iris.sun_path_rotation_deg.to_radians());
+        let sun_dir = (rot * base_sun).normalize();
         let up_ref = if sun_dir.y.abs() > 0.95 { glam::Vec3::Z } else { glam::Vec3::Y };
-        let eye_l = sun_dir * 96.0;
+        let r_o = frame.iris.shadow_distance.clamp(48.0, 144.0);
+        let eye_l = sun_dir * (r_o + 24.0);
         let f_l = (-eye_l).normalize();
         let s_l = f_l.cross(up_ref).normalize();
         let u_l = s_l.cross(f_l);
@@ -507,8 +517,8 @@ impl Renderer {
             glam::Vec4::new(s_l.z, u_l.z, -f_l.z, 0.0),
             glam::Vec4::new(-s_l.dot(eye_l), -u_l.dot(eye_l), f_l.dot(eye_l), 1.0),
         );
-        // Orthographic RH mapping [-84..84, -84..84, near=1..far=220] -> z in [0..1]
-        let (r_o, n_o, f_o) = (84.0f32, 1.0f32, 220.0f32);
+        // Orthographic RH mapping [-r_o..r_o, -r_o..r_o, near=1..far=2*r_o+64] -> z in [0..1]
+        let (n_o, f_o) = (1.0f32, r_o * 2.0 + 64.0);
         let light_proj = glam::Mat4::from_cols(
             glam::Vec4::new(1.0 / r_o, 0.0, 0.0, 0.0),
             glam::Vec4::new(0.0, 1.0 / r_o, 0.0, 0.0),
@@ -520,7 +530,7 @@ impl Renderer {
             view_proj: view_proj.to_cols_array_2d(),
             fog_color: [sky_lin[0], sky_lin[1], sky_lin[2], 1.0],
             fog: [fog_start, fog_end, fog_on, if self.gpu.manual_gamma { 1.0 } else { 0.0 }],
-            tints: [g_tint, lin(frame.foliage_tint)],
+            tints: [g_tint, f_tint],
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             sky_zenith: frame.sky.map_or([0.0; 4], |s| {
                 let z = lin(s.zenith);
@@ -544,6 +554,18 @@ impl Renderer {
                 frame.brightness.clamp(0.0, 1.0),
             ],
             light_view_proj,
+            iris_params: [
+                frame.iris.exposure,
+                frame.iris.saturation,
+                frame.iris.water_reflection,
+                frame.iris.warm_sun,
+            ],
+            iris_params2: [
+                frame.iris.ao_strength,
+                frame.iris.shadow_softness,
+                frame.iris.fog_density,
+                if frame.iris.clouds_enabled { 1.0 } else { 0.0 },
+            ],
         };
         self.draw_sky = frame.sky.is_some();
         queue.write_buffer(&self.camera_buffer, 0, bytemuck::bytes_of(&cam));
@@ -608,8 +630,8 @@ impl Renderer {
             ui_draw = Some((ui.primitives, screen));
         }
 
-        // Real 2048x2048 dynamic sun shadow pass (when any Iris/shader profile is active)
-        if frame.shader_preset > 0 {
+        // Real 2048x2048 dynamic sun shadow pass (when a downloaded Iris .zip shaderpack is active)
+        if frame.iris.enabled {
             self.chunks.draw_shadow_pass(&mut encoder, &self.camera_bind_group, &visible);
         }
         let stats = self.encode_frame(&mut encoder, &targets, clear, ui_draw.as_ref(), &visible);

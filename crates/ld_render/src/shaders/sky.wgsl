@@ -1,4 +1,4 @@
-// Sky shader (v1.0.7 Multi-Profile Shaders: Vanilla, Bliss, BSL, Makeup, Ebin)
+// Sky shader (v1.0.9 — Data-driven Iris .zip Shader Runtime + Vanilla Classic)
 
 struct Camera {
     view_proj: mat4x4<f32>,
@@ -11,6 +11,9 @@ struct Camera {
     glow: vec4<f32>,
     sun: vec4<f32>,
     misc: vec4<f32>,
+    light_view_proj: mat4x4<f32>,
+    iris_params: vec4<f32>,
+    iris_params2: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> cam: Camera;
 
@@ -19,8 +22,8 @@ struct VertexOut {
     @location(0) ndc: vec2<f32>,
 };
 
-fn shader_id() -> u32 {
-    return u32(round(cam.tints[0].w));
+fn iris_enabled() -> bool {
+    return cam.tints[0].w > 0.5;
 }
 
 @vertex
@@ -70,28 +73,17 @@ fn aces_tonemap(x: vec3<f32>) -> vec3<f32> {
 
 @fragment
 fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
-    let sid = shader_id();
+    let iris = iris_enabled();
     let near = cam.inv_view_proj * vec4<f32>(in.ndc, 1.0, 1.0);
     let dir = normalize(near.xyz / near.w);
     let sun_dir = normalize(cam.sun.xyz + vec3<f32>(0.0001));
 
     var zen = cam.sky_zenith.rgb;
     var hor = cam.sky_horizon.rgb;
-    if (sid == 1u) {
-        // Bliss: dreamy soft pastel sky
-        zen = mix(zen, vec3<f32>(0.18, 0.36, 0.72), 0.35 * cam.misc.y);
-        hor = mix(hor, vec3<f32>(0.78, 0.84, 0.94), 0.40 * cam.misc.y);
-    } else if (sid == 2u) {
-        // BSL: warm glowing horizon + crisp azure zenith
-        zen = mix(zen, vec3<f32>(0.12, 0.38, 0.85), 0.35 * cam.misc.y);
-        hor = mix(hor, vec3<f32>(0.92, 0.86, 0.74), 0.35 * cam.misc.y);
-    } else if (sid == 3u) {
-        // Makeup: vivid cobalt sky
-        zen = mix(zen, vec3<f32>(0.08, 0.34, 0.92), 0.42 * cam.misc.y);
-    } else if (sid == 4u) {
-        // Ebin: dramatic deep sky + fiery golden horizon
-        zen = mix(zen, vec3<f32>(0.08, 0.18, 0.48), 0.48 * cam.misc.y);
-        hor = mix(hor, vec3<f32>(0.96, 0.68, 0.42), 0.38 * cam.misc.y);
+    if (iris) {
+        let warmth = clamp(cam.iris_params.w, 0.0, 1.0);
+        zen = mix(zen, vec3<f32>(0.12, 0.36, 0.85), 0.36 * cam.misc.y);
+        hor = mix(hor, mix(vec3<f32>(0.78, 0.86, 0.96), vec3<f32>(0.92, 0.84, 0.72), warmth), 0.34 * cam.misc.y);
     }
 
     let up = dir.y;
@@ -106,7 +98,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         0.0,
     );
     let band = 1.0 - smoothstep(0.0, 0.48, abs(up - 0.04));
-    let glow_boost = select(cam.glow.w, max(cam.glow.w, 0.38 * cam.misc.y), sid == 2u || sid == 4u);
+    let glow_boost = select(cam.glow.w, max(cam.glow.w, 0.34 * cam.misc.y), iris);
     let glow = glow_boost * pow(toward_sun, 2.4) * band;
     c = mix(c, max(cam.glow.rgb, vec3<f32>(1.0, 0.72, 0.42)), clamp(glow, 0.0, 1.0) * 0.85);
 
@@ -129,8 +121,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
     if (s.z > 0.0 && clear_sky > 0.01) {
         let d = max(abs(s.x), abs(s.y));
         let core = 1.0 - step(0.072, d);
-        let halo_rad = select(0.38, 0.62, sid == 1u || sid == 2u || sid == 4u);
-        let halo = (1.0 - smoothstep(0.072, halo_rad, d)) * select(0.38, 0.68, sid != 0u);
+        let halo_rad = select(0.38, 0.58, iris);
+        let halo = (1.0 - smoothstep(0.072, halo_rad, d)) * select(0.38, 0.66, iris);
         c += (vec3<f32>(1.0, 0.88, 0.62) * halo + vec3<f32>(1.0, 0.97, 0.88) * core * 3.4) * clear_sky;
     }
 
@@ -160,8 +152,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         }
     }
 
-    // Blocky Minecraft clouds (warmer volumetric-style rim on Bliss/BSL/Ebin!)
-    if (up > 0.035) {
+    // Blocky Minecraft clouds (respects Iris shaders.properties `clouds=off`)
+    if (up > 0.035 && (!iris || cam.iris_params2.w > 0.5)) {
         let plane = dir.xz / up * 6.5;
         let cell = floor(plane);
         let here = cloud_cell(cell);
@@ -169,7 +161,7 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
             let sun_step = step(0.5, cloud_cell(cell + sign(sun_dir.xz + vec2<f32>(0.001))));
             let shade = mix(0.80, 1.0, sun_step);
             let day_col = mix(vec3<f32>(0.24, 0.28, 0.38), vec3<f32>(0.98, 0.98, 1.0), cam.misc.y);
-            let warm_tint = select(cam.glow.rgb, vec3<f32>(1.0, 0.84, 0.62), sid == 2u || sid == 4u);
+            let warm_tint = select(cam.glow.rgb, vec3<f32>(1.0, 0.86, 0.68), iris);
             let warm_col = mix(day_col, warm_tint * 1.15, clamp(glow_boost * 0.55, 0.0, 0.55));
             let overcast_tint = mix(warm_col, vec3<f32>(0.42, 0.45, 0.52), clamp(cam.sky_zenith.w * 0.7, 0.0, 0.7));
             let fade = smoothstep(0.035, 0.24, up) * 0.86;
@@ -182,8 +174,8 @@ fn fs_main(in: VertexOut) -> @location(0) vec4<f32> {
         c += vec3<f32>(0.35, 0.40, 0.55) * flash * smoothstep(-0.05, 0.55, up);
     }
 
-    if (sid != 0u) {
-        c = aces_tonemap(c * 1.12);
+    if (iris) {
+        c = aces_tonemap(c * clamp(cam.iris_params.x, 0.95, 1.30));
     }
     if (cam.fog.w > 0.5) {
         c = pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
