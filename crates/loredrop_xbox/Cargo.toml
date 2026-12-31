@@ -44,5 +44,7 @@ windows = { version = "0.62", features = [
 windows-core = "0.62"
 
 [dev-dependencies]
+egui-winit = { workspace = true }
+env_logger = { workspace = true }
 winit = { workspace = true }
 zip = { workspace = true }

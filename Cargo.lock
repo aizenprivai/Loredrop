@@ -1663,6 +1663,8 @@ name = "loredrop_xbox"
 version = "1.0.9"
 dependencies = [
  "egui",
+ "egui-winit",
+ "env_logger",
  "glam",
  "image",
  "ld_assets",

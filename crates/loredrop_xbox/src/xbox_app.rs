@@ -99,6 +99,12 @@ pub struct XboxApp {
     dirt_tex: Option<egui::TextureHandle>,
     skin_preview_tex: Option<egui::TextureHandle>,
     modrinth_inbox: Arc<Mutex<Option<ModrinthJobResult>>>,
+    /// Optional external `egui::RawInput` supplied by the PC desktop launcher (`play_pc`).
+    pc_raw_input: Option<egui::RawInput>,
+    /// True when running under the PC mouse/keyboard launcher (`play_pc`).
+    pc_host: bool,
+    /// Native OS DPI scale factor supplied by `play_pc` so mouse clicks stay 1:1 pixel-accurate.
+    pc_scale_factor: f32,
 }
 
 fn discover_datapacks(dir: &Path) -> Vec<String> {
@@ -325,6 +331,9 @@ impl XboxApp {
             dirt_tex,
             skin_preview_tex,
             modrinth_inbox: Arc::new(Mutex::new(None)),
+            pc_raw_input: None,
+            pc_host: false,
+            pc_scale_factor: 1.0,
         })
     }
 
@@ -338,6 +347,79 @@ impl XboxApp {
     /// True when the automated visual playtest harness is no longer active.
     pub fn autotest_finished(&self) -> bool {
         self.autotest_step.is_none()
+    }
+
+    /// Returns a clone of the internal `egui::Context` (used by `play_pc` for `egui_winit`).
+    pub fn egui_ctx(&self) -> egui::Context {
+        self.egui_ctx.clone()
+    }
+
+    /// Enables PC keyboard/mouse desktop mode (hides static Xbox cursor & button-prompt clutter when no pad is connected).
+    pub fn enable_pc_host(&mut self, scale_factor: f32) {
+        self.pc_host = true;
+        self.pc_scale_factor = scale_factor.clamp(1.0, 4.0);
+        self.show_prompts = false;
+        self.safe_area_pct = 1.5;
+    }
+
+    /// True while any menu or inventory screen is open (PC launcher releases mouse grab).
+    pub fn is_menu_open(&self) -> bool {
+        self.screen != screens::Screen::None || self.menu_active
+    }
+
+    /// Supplies `egui_winit::State::take_egui_input` for the next frame on PC.
+    pub fn set_pc_raw_input(&mut self, raw: egui::RawInput) {
+        self.pc_raw_input = Some(raw);
+    }
+
+    /// Feeds a PC physical key/mouse token (`"KeyW"`, `"MouseLeft"`, `"Space"`, etc.) into `InputState`.
+    pub fn feed_pc_input(&mut self, token: &str, pressed: bool) {
+        if pressed && token == "Escape" {
+            if self.screen != screens::Screen::None && !matches!(self.screen, screens::Screen::Death { .. }) {
+                self.close_screen();
+            } else if self.menu_active {
+                let root = if self.has_entered_world { MenuPage::Pause } else { MenuPage::Title };
+                if self.main_menu.page != root {
+                    self.main_menu.page = root;
+                } else if self.has_entered_world {
+                    self.menu_active = false;
+                    self.game.input_blocked = false;
+                    self.input.release_all();
+                }
+            } else if self.has_entered_world {
+                self.menu_active = true;
+                self.main_menu.page = MenuPage::Pause;
+                self.main_menu.worlds = ld_save::list_worlds(&self.saves_root);
+                self.main_menu.available_packs = ld_assets::discover_all_packs(&self.packs_dir);
+                self.game.input_blocked = true;
+                self.input.release_all();
+            }
+            return;
+        }
+        if pressed && token == "F5" && !self.is_menu_open() {
+            self.camera_view = self.camera_view.next();
+            return;
+        }
+        self.input.handle_input(&self.settings.keybinds, token, pressed);
+    }
+
+    /// Feeds raw PC mouse look delta when in-world.
+    pub fn feed_pc_mouse_delta(&mut self, dx: f64, dy: f64) {
+        if !self.is_menu_open() {
+            self.input.add_mouse_delta(dx, dy);
+        }
+    }
+
+    /// Feeds PC mouse wheel scroll for hotbar cycling when in-world.
+    pub fn feed_pc_scroll(&mut self, lines: f32) {
+        if !self.is_menu_open() {
+            self.input.add_scroll(f64::from(lines));
+        }
+    }
+
+    /// Releases all held gameplay inputs (e.g., on PC window focus loss).
+    pub fn release_all_inputs(&mut self) {
+        self.input.release_all();
     }
 
     /// Persists settings AND the Phase 9 world save cleanly on UWP `Suspending`.
@@ -629,7 +711,11 @@ impl XboxApp {
         self.last_frame = now;
         self.stats.record_frame(now, dt);
 
-        let ppp = tv_pixels_per_point(self.size.1, self.settings.interface.gui_scale);
+        let ppp = if self.pc_host {
+            self.pc_scale_factor
+        } else {
+            tv_pixels_per_point(self.size.1, self.settings.interface.gui_scale)
+        };
         let screen_pts = egui::Vec2::new(self.size.0 as f32 / ppp, self.size.1 as f32 / ppp);
 
         // --- Automated Hardware Playtest Harness (when LocalState\autotest.cmd exists) ---
@@ -819,13 +905,18 @@ impl XboxApp {
             );
         }
 
-        // --- Synthesize egui RawInput ---
-        let mut raw = egui::RawInput {
-            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen_pts)),
-            time: Some(self.started.elapsed().as_secs_f64()),
-            ..Default::default()
+        // --- Synthesize egui RawInput (use native PC egui_winit input when running on PC!) ---
+        let mut raw = if let Some(pc_raw) = self.pc_raw_input.take() {
+            pc_raw
+        } else {
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, screen_pts)),
+                time: Some(self.started.elapsed().as_secs_f64()),
+                ..Default::default()
+            }
         };
-        if menu_open {
+        let use_pad_cursor = !self.pc_host || pad_snap.connected;
+        if menu_open && use_pad_cursor {
             raw.events.push(egui::Event::PointerMoved(menu_pad.cursor_pos));
             if menu_pad.primary_changed {
                 raw.events.push(egui::Event::PointerButton {
@@ -980,7 +1071,7 @@ impl XboxApp {
             {
                 crate::console_ui::draw_controller_prompts(ui.ctx(), menu_open, safe_inset_pts);
             }
-            if menu_open {
+            if menu_open && use_pad_cursor {
                 let painter = ui
                     .ctx()
                     .layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("xbox_cursor")));
