@@ -306,7 +306,7 @@ fn inventory_screen(ctx: &egui::Context, m: &mut MenuCtx, grid_size: usize) -> b
 /// holding something deletes it (as in Minecraft).
 fn creative_list(ui: &mut egui::Ui, m: &mut MenuCtx) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new("All items").color(Color32::WHITE).size(16.0));
+        ui.label(egui::RichText::new("All items").color(Color32::from_rgb(64, 64, 64)).size(14.5).strong());
         ui.add(egui::TextEdit::singleline(&mut m.state.search).hint_text("Search…").desired_width(200.0));
     });
     let query = m.state.search.to_lowercase();
@@ -323,13 +323,14 @@ fn creative_list(ui: &mut egui::Ui, m: &mut MenuCtx) {
             ui.horizontal(|ui| {
                 for &(id, max) in chunk {
                     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SLOT - 2.0), Sense::click());
-                    draw_slot(
+                    draw_mc_slot(
                         ui.painter(),
                         rect,
                         Some(ItemStack::new(id, 1)),
                         m.icons,
                         m.items,
                         resp.hovered(),
+                        None,
                     );
                     if resp.clicked() || resp.secondary_clicked() {
                         m.state.cursor = if m.state.cursor.is_some() {
@@ -381,7 +382,7 @@ pub fn return_cursor(state: &mut MenuState, inventory: &mut Inventory, items: &I
 /// The crafting grid, an arrow and the result slot.
 fn crafting_grid(ui: &mut egui::Ui, m: &mut MenuCtx, size: usize) {
     ui.vertical(|ui| {
-        ui.label(egui::RichText::new("Crafting").color(Color32::WHITE).size(16.0));
+        ui.label(egui::RichText::new("Crafting").color(Color32::from_rgb(64, 64, 64)).size(14.5).strong());
         ui.horizontal(|ui| {
             ui.vertical(|ui| {
                 for row in 0..size {
@@ -396,10 +397,9 @@ fn crafting_grid(ui: &mut egui::Ui, m: &mut MenuCtx, size: usize) {
                 }
             });
             ui.add_space(8.0);
-            // A drawn arrow (the UI font has no arrow glyph).
             let (r, _) = ui.allocate_exact_size(Vec2::new(28.0, SLOT), Sense::hover());
             let (y, x0, x1) = (r.center().y, r.left() + 2.0, r.right() - 2.0);
-            let col = Color32::from_gray(200);
+            let col = Color32::from_rgb(120, 120, 120);
             ui.painter().line_segment([Pos2::new(x0, y), Pos2::new(x1 - 8.0, y)], Stroke::new(4.0, col));
             ui.painter().add(egui::Shape::convex_polygon(
                 vec![Pos2::new(x1 - 10.0, y - 8.0), Pos2::new(x1, y), Pos2::new(x1 - 10.0, y + 8.0)],
@@ -410,7 +410,7 @@ fn crafting_grid(ui: &mut egui::Ui, m: &mut MenuCtx, size: usize) {
             let cells = grid_cells(&m.state.grid, size);
             let result = m.recipes.craft_result(&cells, size);
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SLOT + 6.0), Sense::click());
-            draw_slot(ui.painter(), rect, result, m.icons, m.items, resp.hovered());
+            draw_mc_slot(ui.painter(), rect, result, m.icons, m.items, resp.hovered(), None);
             if let Some(r) = result {
                 let shift = ui.input(|i| i.modifiers.shift);
                 if resp.clicked() && shift {

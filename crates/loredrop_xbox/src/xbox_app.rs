@@ -769,9 +769,11 @@ impl XboxApp {
                     safe_inset_pts,
                     show_debug_edit,
                 );
-                hud::draw_hotbar_with_inset(ui.ctx(), inv_ref, icon_tex, items, hud_bottom_inset);
-                if let Some(b) = &bars {
-                    hud::draw_bars_with_inset(ui.ctx(), &self.stat_icons, b, hud_bottom_inset);
+                if *screen == screens::Screen::None {
+                    hud::draw_hotbar_with_inset(ui.ctx(), inv_ref, icon_tex, items, hud_bottom_inset);
+                    if let Some(b) = &bars {
+                        hud::draw_bars_with_inset(ui.ctx(), &self.stat_icons, b, hud_bottom_inset);
+                    }
                 }
                 if !menu_open {
                     hud::draw_attack_indicator(ui.ctx(), self.game.attack_strength());

@@ -148,7 +148,9 @@ pub fn emit_player_model(
     out: &mut Vec<EntityVertex>,
 ) {
     let base = (feet_pos - cam_pos).as_vec3();
-    let body_rot = Mat3::from_rotation_y(-body_yaw_deg.to_radians());
+    // +PI rotates local +Z (front face of head/torso) to match Minecraft's forward direction
+    // so ThirdPersonBack shows the character's BACK and ThirdPersonFront shows their FACE!
+    let body_rot = Mat3::from_rotation_y(-body_yaw_deg.to_radians() + std::f32::consts::PI);
     let head_rel_yaw = (head_yaw_deg - body_yaw_deg).clamp(-55.0, 55.0).to_radians();
 
     // Smooth, grounded Minecraft stride (max ~36 deg instead of flailing!)
@@ -197,31 +199,41 @@ pub fn emit_first_person_viewmodel(
     light: u8,
     out: &mut Vec<EntityVertex>,
 ) {
-    // Camera basis matching ld_render::Camera (Minecraft yaw/pitch convention)
+    // Camera basis matching ld_render::Camera (exact right-handed screen X=right, Y=up, -Z=forward)
     let yr = yaw_deg.to_radians();
     let pr = pitch_deg.to_radians();
     let forward = Vec3::new(-yr.sin() * pr.cos(), -pr.sin(), yr.cos() * pr.cos()).normalize();
-    let right = Vec3::new(yr.cos(), 0.0, yr.sin()).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
     let up = right.cross(forward).normalize();
     let cam_basis = Mat3::from_cols(right, up, -forward);
 
-    let bob_x = walk_phase.sin() * 0.018 * walk_amp;
-    let bob_y = -(walk_phase * 2.0).sin().abs() * 0.020 * walk_amp;
+    let bob_x = walk_phase.sin() * 0.016 * walk_amp;
+    let bob_y = -(walk_phase * 2.0).sin().abs() * 0.018 * walk_amp;
     let s = (swing_progress * std::f32::consts::PI).sin();
 
-    // --- RIGHT HAND (Main Hand) ---
-    let rh_local = Vec3::new(0.28 + bob_x - s * 0.14, -0.24 + bob_y + s * 0.08, -0.44 - s * 0.08);
+    // Helper: crisp double-sided textured quad (zero stretched thin side-edge artifacts!)
+    let emit_flat_item = |out: &mut Vec<EntityVertex>, center: Vec3, rot: Mat3, hw: f32, hh: f32, layer: u32, tint: u32| {
+        let pts = [
+            center + rot * Vec3::new(-hw, -hh, 0.0),
+            center + rot * Vec3::new(hw, -hh, 0.0),
+            center + rot * Vec3::new(hw, hh, 0.0),
+            center + rot * Vec3::new(-hw, hh, 0.0),
+        ];
+        push_quad(out, pts, [0.0, 0.0], [1.0, 1.0], layer, shade_color(light, 0.96, tint));
+    };
+
+    // --- RIGHT HAND (Main Hand — bottom-right, exact Minecraft framing!) ---
+    let rh_local = Vec3::new(0.32 + bob_x - s * 0.14, -0.27 + bob_y + s * 0.09, -0.50 - s * 0.08);
     let rh_pos = cam_basis * rh_local;
     match main_hand {
         None => {
-            // Bare right arm using the player's actual 64x64 skin arm texture!
             let arm_rot = cam_basis
-                * Mat3::from_rotation_y(-0.35 + s * 0.45)
-                * Mat3::from_rotation_x(-0.55 - s * 0.85)
-                * Mat3::from_rotation_z(0.18);
+                * Mat3::from_rotation_y(-0.32 + s * 0.45)
+                * Mat3::from_rotation_x(-0.52 - s * 0.85)
+                * Mat3::from_rotation_z(0.16);
             emit_box(
                 out,
-                rh_pos + cam_basis * Vec3::new(0.05, -0.06, 0.06),
+                rh_pos + cam_basis * Vec3::new(0.05, -0.05, 0.06),
                 arm_rot,
                 Vec3::new(0.065, 0.065, 0.22),
                 [44.0 / 64.0, 20.0 / 64.0],
@@ -232,35 +244,23 @@ pub fn emit_first_person_viewmodel(
             );
         }
         Some(ItemLook::Cube { layers, tints }) => {
-            // Held 3D block cube angled cleanly like Minecraft!
             let blk_rot = cam_basis
                 * Mat3::from_rotation_y(0.68 - s * 0.55)
                 * Mat3::from_rotation_x(-0.18 - s * 0.70);
-            emit_box(out, rh_pos, blk_rot, Vec3::splat(0.105), [0.0, 0.0], [1.0, 1.0], *layers, *tints, light);
+            emit_box(out, rh_pos, blk_rot, Vec3::splat(0.10), [0.0, 0.0], [1.0, 1.0], *layers, *tints, light);
         }
         Some(ItemLook::Flat { layer, tint }) => {
-            // Held sword / pickaxe / tool / item sprite with crisp thin 3D extrusion!
             let item_rot = cam_basis
-                * Mat3::from_rotation_y(-1.18 + s * 0.55)
-                * Mat3::from_rotation_x(-0.12 - s * 0.95)
-                * Mat3::from_rotation_z(-0.22);
-            emit_box(
-                out,
-                rh_pos + cam_basis * Vec3::new(0.0, 0.03, -0.02),
-                item_rot,
-                Vec3::new(0.16, 0.16, 0.012),
-                [0.0, 0.0],
-                [1.0, 1.0],
-                [*layer; 6],
-                [*tint; 6],
-                light,
-            );
+                * Mat3::from_rotation_y(-0.42 + s * 0.50)
+                * Mat3::from_rotation_x(-0.14 - s * 0.90)
+                * Mat3::from_rotation_z(-0.18);
+            emit_flat_item(out, rh_pos + cam_basis * Vec3::new(0.0, 0.04, 0.0), item_rot, 0.16, 0.16, *layer, *tint);
         }
     }
 
-    // --- LEFT HAND (Off-Hand / Shield) ---
+    // --- LEFT HAND (Off-Hand / Shield — bottom-left, exact Minecraft framing!) ---
     if let Some(off) = off_hand {
-        let lh_local = Vec3::new(-0.30 - bob_x, -0.24 + bob_y, -0.42);
+        let lh_local = Vec3::new(-0.34 - bob_x, -0.28 + bob_y, -0.48);
         let lh_pos = cam_basis * lh_local;
         match off {
             ItemLook::Cube { layers, tints } => {
@@ -268,19 +268,8 @@ pub fn emit_first_person_viewmodel(
                 emit_box(out, lh_pos, blk_rot, Vec3::splat(0.095), [0.0, 0.0], [1.0, 1.0], *layers, *tints, light);
             }
             ItemLook::Flat { layer, tint } => {
-                // Shield / off-hand item angled protectively on the left!
-                let shield_rot = cam_basis * Mat3::from_rotation_y(0.32) * Mat3::from_rotation_x(-0.08);
-                emit_box(
-                    out,
-                    lh_pos + cam_basis * Vec3::new(0.0, 0.02, 0.0),
-                    shield_rot,
-                    Vec3::new(0.15, 0.18, 0.016),
-                    [0.0, 0.0],
-                    [1.0, 1.0],
-                    [*layer; 6],
-                    [*tint; 6],
-                    light,
-                );
+                let shield_rot = cam_basis * Mat3::from_rotation_y(0.28) * Mat3::from_rotation_x(-0.08);
+                emit_flat_item(out, lh_pos + cam_basis * Vec3::new(0.0, 0.02, 0.0), shield_rot, 0.14, 0.17, *layer, *tint);
             }
         }
     }

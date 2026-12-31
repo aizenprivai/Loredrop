@@ -527,28 +527,31 @@ fn draw_title(
                 };
 
                 let splash_idx = ((elapsed_secs / 10.0) as usize) % SPLASHES.len();
-                let pulse = 1.0 + (elapsed_secs * 5.2).sin().abs() * 0.09;
+                let pulse = 1.0 + (elapsed_secs * 5.2).sin().abs() * 0.08;
                 draw_mc_text(
                     ui.painter(),
-                    Pos2::new(logo_rect.right() - 14.0, logo_rect.bottom() - 8.0),
-                    Align2::RIGHT_CENTER,
+                    Pos2::new(logo_rect.right() + 6.0, logo_rect.bottom() + 4.0),
+                    Align2::RIGHT_TOP,
                     SPLASHES[splash_idx],
-                    14.5 * pulse,
+                    14.0 * pulse,
                     Color32::from_rgb(255, 255, 0),
                 );
 
-                ui.add_space(20.0);
+                ui.add_space(26.0);
 
                 // Exact Minecraft Java Edition proportions (320×28)
                 let bw = 320.0;
                 let bh = 28.0;
                 let needs_pack = st.available_packs.is_empty();
                 if needs_pack {
-                    ui.label(
-                        RichText::new("Download a Texture Pack from Modrinth to start playing!")
-                            .size(13.0)
-                            .strong()
-                            .color(Color32::from_rgb(255, 225, 95)),
+                    let (nr, _) = ui.allocate_exact_size(Vec2::new(bw, 20.0), Sense::hover());
+                    draw_mc_text(
+                        ui.painter(),
+                        nr.center(),
+                        Align2::CENTER_CENTER,
+                        "Download a Texture Pack from Modrinth to play!",
+                        13.0,
+                        Color32::from_rgb(255, 235, 95),
                     );
                     ui.add_space(4.0);
                 }

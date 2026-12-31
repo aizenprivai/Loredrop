@@ -402,6 +402,7 @@ display = "Birch Leaves"
 layer = "cutout"
 light_filter = 1
 textures = { all = "birch_leaves" }
+tint = { all = "foliage" }
 
 [[block]]
 name = "spruce_log"
@@ -428,6 +429,7 @@ display = "Spruce Leaves"
 layer = "cutout"
 light_filter = 1
 textures = { all = "spruce_leaves" }
+tint = { all = "foliage" }
 
 [[block]]
 name = "cactus"
