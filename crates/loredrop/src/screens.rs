@@ -73,10 +73,74 @@ pub fn draw(ctx: &egui::Context, screen: &Screen, m: &mut MenuCtx) -> bool {
 
 fn panel_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(Color32::from_rgba_unmultiplied(36, 36, 38, 244))
-        .stroke(Stroke::new(2.0, Color32::from_rgb(120, 120, 126)))
+        .fill(Color32::from_rgb(198, 198, 198)) // Exact Minecraft #C6C6C6 container panel
+        .stroke(Stroke::new(2.0, Color32::from_rgb(55, 55, 55)))
         .corner_radius(0.0)
         .inner_margin(12.0)
+}
+
+/// Paints a classic Minecraft recessed `#8B8B8B` inventory slot with `#373737`
+/// top/left shadow and `#FFFFFF` bottom/right highlight.
+fn draw_mc_slot(
+    p: &egui::Painter,
+    rect: Rect,
+    stack: Option<ItemStack>,
+    icons: &[TextureHandle],
+    items: &ItemRegistry,
+    hovered: bool,
+    empty_hint: Option<&str>,
+) {
+    p.rect_filled(rect, 0.0, Color32::from_rgb(139, 139, 139)); // #8B8B8B
+    p.line_segment([rect.left_top(), rect.right_top()], Stroke::new(1.5, Color32::from_rgb(55, 55, 55)));
+    p.line_segment([rect.left_top(), rect.left_bottom()], Stroke::new(1.5, Color32::from_rgb(55, 55, 55)));
+    p.line_segment([rect.left_bottom(), rect.right_bottom()], Stroke::new(1.5, Color32::WHITE));
+    p.line_segment([rect.right_top(), rect.right_bottom()], Stroke::new(1.5, Color32::WHITE));
+
+    if let Some(s) = stack {
+        let inner = rect.shrink(4.0);
+        if let Some(tex) = icons.get(s.item.0 as usize) {
+            p.image(tex.id(), inner, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        if s.count > 1 {
+            let txt = s.count.to_string();
+            let pos = rect.right_bottom() - Vec2::new(2.0, 1.0);
+            p.text(pos + Vec2::new(1.0, 1.0), egui::Align2::RIGHT_BOTTOM, &txt, FontId::monospace(12.5), Color32::from_rgb(45, 45, 45));
+            p.text(pos, egui::Align2::RIGHT_BOTTOM, &txt, FontId::monospace(12.5), Color32::WHITE);
+        }
+        let max_dur = match &items.get(s.item).kind {
+            ld_game::ItemKind::Tool(t) => Some(t.durability),
+            ld_game::ItemKind::Armor(a) => Some(a.durability),
+            _ => None,
+        };
+        if let Some(max) = max_dur
+            && s.damage > 0
+        {
+            let frac = 1.0 - (s.damage as f32 / max as f32).clamp(0.0, 1.0);
+            let bar = Rect::from_min_size(
+                Pos2::new(rect.left() + 4.0, rect.bottom() - 5.0),
+                Vec2::new(rect.width() - 8.0, 3.0),
+            );
+            p.rect_filled(bar, 0.0, Color32::BLACK);
+            let col = if frac > 0.5 {
+                Color32::from_rgb(60, 235, 60)
+            } else if frac > 0.25 {
+                Color32::from_rgb(245, 220, 40)
+            } else {
+                Color32::from_rgb(235, 50, 50)
+            };
+            p.rect_filled(
+                Rect::from_min_size(bar.min, Vec2::new(bar.width() * frac, 2.0)),
+                0.0,
+                col,
+            );
+        }
+    } else if let Some(hint) = empty_hint {
+        p.text(rect.center(), egui::Align2::CENTER_CENTER, hint, FontId::proportional(11.0), Color32::from_rgb(95, 95, 95));
+    }
+
+    if hovered {
+        p.rect_filled(rect.shrink(1.5), 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 110));
+    }
 }
 
 /// Callback for shift-clicking a slot.
@@ -84,8 +148,18 @@ type ShiftClick<'a> = Option<&'a mut dyn FnMut(&mut Option<ItemStack>)>;
 
 /// One clickable slot bound to an `Option<ItemStack>`.
 fn slot_ui(ui: &mut egui::Ui, slot: &mut Option<ItemStack>, m: &mut MenuCtx, on_shift: ShiftClick) {
+    slot_ui_hint(ui, slot, m, on_shift, None);
+}
+
+fn slot_ui_hint(
+    ui: &mut egui::Ui,
+    slot: &mut Option<ItemStack>,
+    m: &mut MenuCtx,
+    on_shift: ShiftClick,
+    hint: Option<&str>,
+) {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SLOT - 2.0), Sense::click());
-    draw_slot(ui.painter(), rect, *slot, m.icons, m.items, resp.hovered());
+    draw_mc_slot(ui.painter(), rect, *slot, m.icons, m.items, resp.hovered(), hint);
     let shift = ui.input(|i| i.modifiers.shift);
     if resp.clicked() {
         match on_shift {
@@ -104,67 +178,109 @@ fn slot_ui(ui: &mut egui::Ui, slot: &mut Option<ItemStack>, m: &mut MenuCtx, on_
 
 fn inventory_screen(ctx: &egui::Context, m: &mut MenuCtx, grid_size: usize) -> bool {
     let mut close = false;
+    let screen = ctx.content_rect();
+    ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("inv_dim")))
+        .rect_filled(screen, 0.0, Color32::from_black_alpha(135));
+
     egui::Area::new(egui::Id::unique("inventory"))
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             panel_frame().show(ui, |ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(2.0);
+                let label_col = Color32::from_rgb(64, 64, 64); // Exact Minecraft #404040 GUI text
+
                 if m.creative && grid_size == 2 {
                     creative_list(ui, m);
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                 }
-                ui.horizontal(|ui| {
-                    if grid_size == 0 {
-                        furnace_panel(ui, m);
-                    } else {
-                        crafting_grid(ui, m, grid_size);
-                    }
-                    ui.add_space(16.0);
-                    recipe_browser(ui, m);
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Inventory").color(Color32::WHITE).size(16.0));
-                    ui.add_space(12.0);
-                    if ui
-                        .button("Sort")
-                        .on_hover_text("Sort and merge the storage slots (hotbar untouched)")
-                        .clicked()
-                    {
-                        m.inventory.sort_storage(m.items);
-                    }
-                    if ui.button("Close").clicked() {
-                        close = true;
-                    }
-                });
-                // Armour (helmet, chestplate, leggings, boots) + off-hand.
-                ui.horizontal(|ui| {
-                    for i in 0..4 {
-                        // An armour slot only accepts the matching piece.
-                        let fits = match m.state.cursor {
-                            None => true,
-                            Some(c) => matches!(&m.items.get(c.item).kind, ld_game::ItemKind::Armor(a) if a.slot as usize == i),
-                        };
-                        let mut s = m.inventory.armor[i];
-                        if fits {
-                            slot_ui(ui, &mut s, m, None);
+
+                // Exact Minecraft Java Top Section:
+                // [4 Vertical Armor Slots] [Black Player Box] [Offhand Shield]  [2x2 Crafting -> Output]
+                if grid_size == 2 {
+                    ui.horizontal_top(|ui| {
+                        // 1) Left column: 4 vertical Armor slots
+                        let armor_hints = ["H", "C", "L", "B"];
+                        ui.vertical(|ui| {
+                            for (i, hint) in armor_hints.iter().enumerate() {
+                                let fits = match m.state.cursor {
+                                    None => true,
+                                    Some(c) => matches!(&m.items.get(c.item).kind, ld_game::ItemKind::Armor(a) if a.slot as usize == i),
+                                };
+                                let mut s = m.inventory.armor[i];
+                                if fits {
+                                    slot_ui_hint(ui, &mut s, m, None, Some(hint));
+                                } else {
+                                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(SLOT - 2.0), Sense::hover());
+                                    draw_mc_slot(ui.painter(), rect, s, m.icons, m.items, false, Some(hint));
+                                }
+                                m.inventory.armor[i] = s;
+                            }
+                        });
+                        ui.add_space(4.0);
+
+                        // 2) Black player model preview box (exact Minecraft Java silhouette box)
+                        let box_h = (SLOT - 2.0) * 4.0 + 6.0;
+                        let (pbox, _) = ui.allocate_exact_size(Vec2::new(82.0, box_h), Sense::hover());
+                        let pp = ui.painter();
+                        pp.rect_filled(pbox, 0.0, Color32::BLACK);
+                        pp.rect_stroke(pbox, 0.0, Stroke::new(1.5, Color32::from_rgb(55, 55, 55)), egui::StrokeKind::Inside);
+                        // Crisp pixel-art mini player silhouette inside the black box
+                        let cx = pbox.center().x;
+                        let top = pbox.top() + 24.0;
+                        pp.rect_filled(Rect::from_min_size(Pos2::new(cx - 12.0, top), Vec2::new(24.0, 24.0)), 0.0, Color32::from_rgb(205, 165, 130));
+                        pp.rect_filled(Rect::from_min_size(Pos2::new(cx - 12.0, top + 24.0), Vec2::new(24.0, 36.0)), 0.0, Color32::from_rgb(58, 128, 152));
+                        pp.rect_filled(Rect::from_min_size(Pos2::new(cx - 22.0, top + 24.0), Vec2::new(10.0, 34.0)), 0.0, Color32::from_rgb(58, 128, 152));
+                        pp.rect_filled(Rect::from_min_size(Pos2::new(cx + 12.0, top + 24.0), Vec2::new(10.0, 34.0)), 0.0, Color32::from_rgb(58, 128, 152));
+                        pp.rect_filled(Rect::from_min_size(Pos2::new(cx - 12.0, top + 60.0), Vec2::new(11.0, 36.0)), 0.0, Color32::from_rgb(54, 62, 112));
+                        pp.rect_filled(Rect::from_min_size(Pos2::new(cx + 1.0, top + 60.0), Vec2::new(11.0, 36.0)), 0.0, Color32::from_rgb(54, 62, 112));
+
+                        ui.add_space(4.0);
+
+                        // 3) Off-hand / Shield slot aligned at the bottom next to the player box!
+                        ui.vertical(|ui| {
+                            ui.add_space((SLOT - 2.0) * 3.0 + 6.0);
+                            let mut off = m.inventory.offhand;
+                            slot_ui_hint(ui, &mut off, m, None, Some("SH"));
+                            m.inventory.offhand = off;
+                        });
+
+                        ui.add_space(12.0);
+
+                        // 4) Right side: 2x2 Crafting grid + quick Sort/Close
+                        ui.vertical(|ui| {
+                            crafting_grid(ui, m, 2);
+                            ui.add_space(12.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("Sort").clicked() {
+                                    m.inventory.sort_storage(m.items);
+                                }
+                                if ui.button("Close").clicked() {
+                                    close = true;
+                                }
+                            });
+                        });
+                    });
+                } else {
+                    ui.horizontal(|ui| {
+                        if grid_size == 0 {
+                            furnace_panel(ui, m);
                         } else {
-                            let (rect, _) = ui.allocate_exact_size(Vec2::splat(SLOT - 2.0), Sense::hover());
-                            draw_slot(ui.painter(), rect, s, m.icons, m.items, false);
+                            crafting_grid(ui, m, grid_size);
                         }
-                        m.inventory.armor[i] = s;
-                    }
-                    ui.add_space(SLOT / 2.0);
-                    let mut off = m.inventory.offhand;
-                    slot_ui(ui, &mut off, m, None);
-                    m.inventory.offhand = off;
-                });
+                        ui.add_space(12.0);
+                        recipe_browser(ui, m);
+                    });
+                }
+
                 ui.add_space(6.0);
-                // Storage (3 rows), then the hotbar separated by a gap.
+                ui.label(egui::RichText::new("Inventory").color(label_col).size(14.5).strong());
+                ui.add_space(2.0);
+
+                // Storage (3 rows of 9), then 6px gap, then Hotbar (1 row of 9)
                 for row in 0..4 {
                     if row == 3 {
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
                     }
                     ui.horizontal(|ui| {
                         for col in 0..9 {

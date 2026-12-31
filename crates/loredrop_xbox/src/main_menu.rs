@@ -85,6 +85,8 @@ pub enum PackTab {
 /// Persistent UI state for all unified Minecraft menus.
 pub struct MainMenuState {
     pub page: MenuPage,
+    pub last_page: MenuPage,
+    pub page_enter_time: f32,
     pub pack_tab: PackTab,
     pub worlds: Vec<WorldSummary>,
     pub selected_world: Option<usize>,
@@ -98,6 +100,10 @@ pub struct MainMenuState {
     pub modrinth_results: Vec<ModrinthPack>,
     pub modrinth_status: String,
     pub modrinth_busy: bool,
+    pub pack_gate_notice: bool,
+    /// Phase 14: Discovered Iris/OptiFine `.zip` shaderpacks in `LocalState\shaderpacks\`.
+    pub shaderpacks: Vec<String>,
+    pub shader_preset: usize,
     pub skins: Vec<(String, PathBuf)>,
     pub selected_skin: usize,
     pub skin_preview_yaw: f32,
@@ -107,6 +113,8 @@ impl Default for MainMenuState {
     fn default() -> Self {
         Self {
             page: MenuPage::Title,
+            last_page: MenuPage::Title,
+            page_enter_time: 0.0,
             pack_tab: PackTab::Installed,
             worlds: Vec::new(),
             selected_world: None,
@@ -120,6 +128,9 @@ impl Default for MainMenuState {
             modrinth_results: Vec::new(),
             modrinth_status: "Search Modrinth or pick a category below to browse packs!".into(),
             modrinth_busy: false,
+            pack_gate_notice: false,
+            shaderpacks: Vec::new(),
+            shader_preset: 0,
             skins: Vec::new(),
             selected_skin: 0,
             skin_preview_yaw: 0.0,
@@ -402,11 +413,40 @@ pub fn draw_main_menu(
     fps_now: u32,
 ) -> MainMenuAction {
     ensure_pack_icons(ctx, st);
+    // Track Minecraft Dungeons-style smooth page-transition animation
+    if st.page != st.last_page {
+        st.last_page = st.page;
+        st.page_enter_time = elapsed_secs;
+    }
+    let page_t = ((elapsed_secs - st.page_enter_time) / 0.24).clamp(0.0, 1.0);
+    let ease_out = 1.0 - (1.0 - page_t).powi(3);
+    let slide_y = (1.0 - ease_out) * 18.0;
+
+    // Subtle Minecraft Dungeons floating amber embers on Title & Pause screens
+    if matches!(st.page, MenuPage::Title | MenuPage::Pause) {
+        let screen = ctx.content_rect();
+        let mp = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("dungeons_motes")));
+        for i in 0..18 {
+            let fi = i as f32;
+            let x_frac = (fi * 0.618_034 + (elapsed_secs * 0.015 * (1.0 + (i % 3) as f32))).fract();
+            let y_frac = 1.0 - ((fi * 0.37 + elapsed_secs * (0.04 + (i % 4) as f32 * 0.015)).fract());
+            let px = screen.left() + x_frac * screen.width();
+            let py = screen.top() + y_frac * screen.height();
+            let alpha = ((y_frac * (1.0 - y_frac) * 4.0) * 140.0).clamp(0.0, 140.0) as u8;
+            let sz = 2.0 + (i % 3) as f32;
+            mp.rect_filled(
+                Rect::from_center_size(Pos2::new(px, py), Vec2::splat(sz)),
+                0.0,
+                Color32::from_rgba_unmultiplied(255, 210, 95, alpha),
+            );
+        }
+    }
+
     let mut act = MainMenuAction::default();
 
     match st.page {
-        MenuPage::Title => draw_title(ctx, st, logo_tex, elapsed_secs, &mut act),
-        MenuPage::Pause => draw_pause(ctx, st, mode, resonance, fps_now, &mut act),
+        MenuPage::Title => draw_title(ctx, st, logo_tex, elapsed_secs, slide_y, &mut act),
+        MenuPage::Pause => draw_pause(ctx, st, mode, resonance, fps_now, slide_y, &mut act),
         MenuPage::Worlds => draw_worlds(ctx, st, in_game_overlay, &mut act),
         MenuPage::Mods => draw_mods(ctx, st, in_game_overlay, hud_mods, fresh_animations),
         MenuPage::ResourcePacks => draw_resource_packs(ctx, st, in_game_overlay, &mut act),
@@ -440,6 +480,7 @@ fn draw_title(
     st: &mut MainMenuState,
     logo_tex: Option<&TextureHandle>,
     elapsed_secs: f32,
+    slide_y: f32,
     act: &mut MainMenuAction,
 ) {
     let screen = ctx.content_rect();
@@ -462,7 +503,7 @@ fn draw_title(
     );
 
     egui::Area::new(egui::Id::unique("mc_title_stack"))
-        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, -6.0))
+        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, -6.0 + slide_y))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             ui.vertical_centered(|ui| {
@@ -501,9 +542,28 @@ fn draw_title(
                 // Exact Minecraft Java Edition proportions (320×28)
                 let bw = 320.0;
                 let bh = 28.0;
+                let needs_pack = st.available_packs.is_empty();
+                if needs_pack {
+                    ui.label(
+                        RichText::new("Download a Texture Pack from Modrinth to start playing!")
+                            .size(13.0)
+                            .strong()
+                            .color(Color32::from_rgb(255, 225, 95)),
+                    );
+                    ui.add_space(4.0);
+                }
 
-                if mc_button(ui, "Singleplayer", bw, bh).clicked() {
-                    st.page = MenuPage::Worlds;
+                if mc_button(ui, if needs_pack { "Singleplayer (Pack Required)" } else { "Singleplayer" }, bw, bh).clicked() {
+                    if needs_pack {
+                        st.pack_gate_notice = true;
+                        st.pack_tab = PackTab::Modrinth;
+                        st.page = MenuPage::ResourcePacks;
+                        if st.modrinth_results.is_empty() && !st.modrinth_busy {
+                            act.modrinth_search = Some(String::new());
+                        }
+                    } else {
+                        st.page = MenuPage::Worlds;
+                    }
                 }
                 ui.add_space(5.0);
                 if mc_button(ui, "Mods", bw, bh).clicked() {
@@ -511,8 +571,11 @@ fn draw_title(
                 }
                 ui.add_space(5.0);
                 if mc_button(ui, "Resource Packs & Modrinth", bw, bh).clicked() {
-                    st.pack_tab = PackTab::Installed;
+                    st.pack_tab = if needs_pack { PackTab::Modrinth } else { PackTab::Installed };
                     st.page = MenuPage::ResourcePacks;
+                    if needs_pack && st.modrinth_results.is_empty() && !st.modrinth_busy {
+                        act.modrinth_search = Some(String::new());
+                    }
                 }
 
                 ui.add_space(8.0);
@@ -548,7 +611,14 @@ fn draw_title(
                             st.page = MenuPage::Options;
                         }
                         if mc_button(ui, "Quick Play", half, bh).clicked() {
-                            if let Some(w) = st.worlds.first() {
+                            if needs_pack {
+                                st.pack_gate_notice = true;
+                                st.pack_tab = PackTab::Modrinth;
+                                st.page = MenuPage::ResourcePacks;
+                                if st.modrinth_results.is_empty() && !st.modrinth_busy {
+                                    act.modrinth_search = Some(String::new());
+                                }
+                            } else if let Some(w) = st.worlds.first() {
                                 act.play_world = Some(w.dir.clone());
                             } else {
                                 act.create_world = Some(("Loredrop World".into(), None, false));
@@ -570,6 +640,7 @@ fn draw_pause(
     mode: GameMode,
     resonance: SteleResonance,
     fps_now: u32,
+    slide_y: f32,
     act: &mut MainMenuAction,
 ) {
     let screen = ctx.content_rect();
@@ -587,7 +658,7 @@ fn draw_pause(
     );
 
     egui::Area::new(egui::Id::unique("mc_pause_stack"))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .anchor(Align2::CENTER_CENTER, Vec2::new(0.0, slide_y))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             ui.vertical_centered(|ui| {
@@ -1303,6 +1374,19 @@ fn draw_options(
                 if mc_button(ui, &format!("Button Prompts: {}", if *show_prompts { "ON" } else { "OFF" }), bw, bh).clicked() {
                     *show_prompts = !*show_prompts;
                 }
+            });
+            ui.add_space(6.0);
+
+            // Row 6 (Phase 14): Shader Preset + Iris Shaderpacks count
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                const SHADERS: [&str; 4] = ["Atmospheric", "Vanilla Classic", "Hollow Moody", "Vibrant Sunset"];
+                let sname = SHADERS[st.shader_preset % SHADERS.len()];
+                if mc_button(ui, &format!("Shader: {sname}"), bw, bh).clicked() {
+                    st.shader_preset = (st.shader_preset + 1) % SHADERS.len();
+                }
+                let sp_lbl = format!("Iris Shaderpacks: {}", st.shaderpacks.len());
+                let _ = mc_button(ui, &sp_lbl, bw, bh);
             });
         });
 

@@ -110,6 +110,8 @@ pub struct Game {
     pub block_edits: std::collections::HashMap<ld_core::coords::BlockPos, String>,
     /// Saved block edits waiting for their chunk column to finish generating.
     pending_saved_blocks: Vec<(ld_core::coords::BlockPos, ld_world::BlockId)>,
+    /// Chunks already checked for lakes hovering above cave air (realistic waterfalls).
+    waterfall_checked: std::collections::HashSet<ld_core::coords::ChunkPos>,
 }
 
 /// Ancient progression blessings awakened by discovering lore steles.
@@ -158,25 +160,29 @@ impl Game {
             deepslate_bricks: world.registry.id("deepslate_bricks"),
             cactus: world.registry.id("cactus"),
         };
-        // A starter hotbar of building blocks (used when starting in Creative).
+        // A starter hotbar of tools & building blocks + Shield in off-hand!
         let mut inventory = ld_game::Inventory::default();
         for (i, name) in [
             "grass_block",
-            "dirt",
+            "iron_sword",
+            "iron_pickaxe",
             "stone",
-            "cobblestone",
             "oak_planks",
             "oak_log",
             "glass",
-            "furnace",
+            "torch",
             "crafting_table",
         ]
         .iter()
         .enumerate()
         {
             if let Some(item) = items.id(name) {
-                inventory.slots[i] = Some(ld_game::ItemStack::new(item, 64));
+                let count = if items.get(item).max_stack == 1 { 1 } else { 64 };
+                inventory.slots[i] = Some(ld_game::ItemStack::new(item, count));
             }
+        }
+        if let Some(shield) = items.id("shield") {
+            inventory.offhand = Some(ld_game::ItemStack::new(shield, 1));
         }
         // Spawn on dry land near the world origin (the generator decides).
         let (sx, sy, sz) = world.generator().find_spawn();
@@ -240,6 +246,7 @@ impl Game {
             sound_events: Vec::new(),
             block_edits: std::collections::HashMap::new(),
             pending_saved_blocks: Vec::new(),
+            waterfall_checked: std::collections::HashSet::new(),
         }
     }
 
@@ -448,6 +455,9 @@ impl Game {
         let player_box = self.player.aabb();
         self.entities.tick(&self.world, &player_box, &mut self.inventory, &self.items);
         self.sim.tick(&mut self.world, self.tick, &mut self.entities, &self.items);
+        if self.tick.is_multiple_of(5) {
+            self.activate_cave_waterfalls();
+        }
         self.tick_furnaces();
         self.tick_mobs();
 
@@ -459,6 +469,51 @@ impl Game {
             self.player = PlayerBody::new(self.spawn);
             self.prev_pos = self.player.pos;
             self.placed = false;
+        }
+    }
+
+    /// Scans one newly loaded chunk near the player for water/lava hovering above
+    /// cave air and triggers BlockSim so lakes realistically cascade into caves.
+    fn activate_cave_waterfalls(&mut self) {
+        let center = self.player_chunk();
+        let mut target: Option<ld_core::coords::ChunkPos> = None;
+        'outer: for dz in -3..=3 {
+            for dx in -3..=3 {
+                let cp = ld_core::coords::ChunkPos::new(center.x + dx, center.z + dz);
+                if !self.waterfall_checked.contains(&cp)
+                    && self.world.map.block(ld_core::coords::BlockPos::new(cp.x * 16, 64, cp.z * 16)).is_some()
+                {
+                    target = Some(cp);
+                    break 'outer;
+                }
+            }
+        }
+        let Some(cp) = target else { return };
+        self.waterfall_checked.insert(cp);
+        let bx0 = cp.x * 16;
+        let bz0 = cp.z * 16;
+        let mut woken = 0usize;
+        for lx in 0..16 {
+            for lz in 0..16 {
+                for y in 20..96 {
+                    let p = ld_core::coords::BlockPos::new(bx0 + lx, y, bz0 + lz);
+                    if let Some(id) = self.world.map.block(p)
+                        && self.world.registry.get(id).fluid != ld_world::FluidKind::None
+                    {
+                        let below = ld_core::coords::BlockPos::new(p.x, p.y - 1, p.z);
+                        if let Some(bid) = self.world.map.block(below) {
+                            let bdef = self.world.registry.get(bid);
+                            if bdef.replaceable && bdef.fluid == ld_world::FluidKind::None {
+                                self.sim.notify_block_changed(p, &self.world, self.tick);
+                                woken += 1;
+                                if woken >= 24 {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

@@ -512,3 +512,8 @@ durability = 65
 name = "lore_fragment"
 display = "Lore Fragment"
 max_stack = 16
+
+[[item]]
+name = "shield"
+display = "Shield"
+max_stack = 1

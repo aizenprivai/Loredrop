@@ -75,14 +75,18 @@ pub struct Mob {
     pub yaw: f32,
     pub prev_yaw: f32,
     pub head_pitch: f32,
+    pub prev_head_pitch: f32,
     pub on_ground: bool,
     pub health: f32,
     /// Ticks of the red "hurt" flash left (also the invulnerability window).
     pub hurt_time: u32,
     /// Ticks since death (0 = alive); removed at 20.
     pub death_time: u32,
-    /// Distance walked, drives the leg animation.
+    /// Distance walked, drives the leg animation (interpolated smoothly at 120 FPS).
     pub walk_dist: f32,
+    pub prev_walk_dist: f32,
+    pub swing_amount: f32,
+    pub prev_swing_amount: f32,
     pub brain: Brain,
     pub path: Vec<BlockPos>,
     path_timer: u32,
@@ -212,11 +216,15 @@ impl Mobs {
             yaw,
             prev_yaw: yaw,
             head_pitch: 0.0,
+            prev_head_pitch: 0.0,
             on_ground: false,
             health,
             hurt_time: 0,
             death_time: 0,
             walk_dist: 0.0,
+            prev_walk_dist: 0.0,
+            swing_amount: 0.0,
+            prev_swing_amount: 0.0,
             brain: Brain::Idle(20),
             path: Vec::new(),
             path_timer: 0,
@@ -324,6 +332,9 @@ impl Mobs {
                 let m = &mut self.list[i];
                 m.prev_pos = m.pos;
                 m.prev_yaw = m.yaw;
+                m.prev_head_pitch = m.head_pitch;
+                m.prev_walk_dist = m.walk_dist;
+                m.prev_swing_amount = m.swing_amount;
                 m.age += 1;
                 m.hurt_time = m.hurt_time.saturating_sub(1);
                 m.attack_cooldown = m.attack_cooldown.saturating_sub(1);
@@ -882,7 +893,10 @@ fn physics(m: &mut Mob, def: &MobDef, world: &World, dir: Option<DVec3>, speed_m
     if r.hit_z {
         m.vel.z = 0.0;
     }
-    m.walk_dist += glam::DVec2::new(r.moved.x, r.moved.z).length() as f32;
+    let step_len = glam::DVec2::new(r.moved.x, r.moved.z).length() as f32;
+    m.walk_dist += step_len;
+    let target_swing = (step_len * 5.0).min(1.0);
+    m.swing_amount += (target_swing - m.swing_amount) * 0.4;
     if fluid == Fluid::Water {
         m.vel *= 0.8;
         m.vel.y += 0.02; // creatures float and paddle upward in water

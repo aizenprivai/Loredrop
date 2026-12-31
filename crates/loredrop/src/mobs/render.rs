@@ -91,10 +91,13 @@ impl Mobs {
             0.0
         };
         let tilt_m = Mat3::from_rotation_z(tilt.to_radians());
-        // Walk cycle & Fresh Animations expressive articulation.
-        let swing_amount = ((m.pos - m.prev_pos).length() as f32 * 6.0).min(1.0);
-        let phase = m.walk_dist * 3.0;
-        let idle_t = (m.age as f32 + alpha as f32) * 0.14;
+        // Silky-smooth 120 FPS interpolated walk cycle & Fresh Animations articulation.
+        let a = alpha as f32;
+        let walk_dist = m.prev_walk_dist + (m.walk_dist - m.prev_walk_dist) * a;
+        let swing_amount = m.prev_swing_amount + (m.swing_amount - m.prev_swing_amount) * a;
+        let head_pitch = m.prev_head_pitch + (m.head_pitch - m.prev_head_pitch) * a;
+        let phase = walk_dist * 3.0;
+        let idle_t = (m.age as f32 + a) * 0.14;
         let fresh = self.fresh_animations && m.death_time == 0;
         let stride_bounce = if fresh {
             let hop = (phase * 2.0).sin().abs() * 0.065 * swing_amount;
@@ -120,7 +123,7 @@ impl Mobs {
         } else {
             0xFF_FFFF
         };
-        let wing_flap = if m.on_ground { 0.0 } else { (m.age as f32 * 1.5).sin() * 60.0 };
+        let wing_flap = if m.on_ground { 0.0 } else { ((m.age as f32 + a) * 1.5).sin() * 60.0 };
         let carried = if m.death_time == 0 { m.carrying.and_then(block_look) } else { None };
         for part in &def.parts {
             let mut anim = [0.0f32; 3];
@@ -143,7 +146,7 @@ impl Mobs {
                     }
                 }
                 PartRole::Head => {
-                    anim[0] = m.head_pitch.clamp(-40.0, 40.0);
+                    anim[0] = head_pitch.clamp(-40.0, 40.0);
                     if fresh {
                         // Lively head bob while walking + curious tilt while idling
                         anim[0] += (phase * 2.0).sin() * 4.5 * swing_amount + (idle_t * 0.9).sin() * 2.5;
